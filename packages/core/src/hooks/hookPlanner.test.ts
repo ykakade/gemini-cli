@@ -281,6 +281,37 @@ describe('HookPlanner', () => {
       );
     });
 
+    it.each([
+      ['first', 'deny', undefined],
+      ['second', undefined, 'deny'],
+      ['second, over an explicit allow', 'allow', 'deny'],
+    ] as const)(
+      'should keep onError "deny" when it is set on the %s duplicate',
+      (_label, first, second) => {
+        const createEntry = (
+          source: ConfigSource,
+          onError?: 'allow' | 'deny',
+        ): HookRegistryEntry => ({
+          config: { type: HookType.Command, command: './guard.sh', onError },
+          source,
+          eventName: HookEventName.BeforeTool,
+          enabled: true,
+        });
+        const entries = [
+          createEntry(ConfigSource.Project, first),
+          createEntry(ConfigSource.Extensions, second),
+        ];
+        vi.mocked(mockHookRegistry.getHooksForEvent).mockReturnValue(entries);
+
+        const plan = hookPlanner.createExecutionPlan(HookEventName.BeforeTool);
+
+        expect(plan!.hookConfigs).toHaveLength(1);
+        expect(plan!.hookConfigs[0].onError).toBe('deny');
+        // The registry entry is shared between events and must not change
+        expect(entries[0].config.onError).toBe(first);
+      },
+    );
+
     it('should deduplicate based on both name and command', () => {
       const mockEntries: HookRegistryEntry[] = [
         {

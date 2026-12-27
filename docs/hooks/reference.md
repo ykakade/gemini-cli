@@ -12,7 +12,7 @@ including JSON schemas and API details.
   - `2`: System Block. The action is blocked; `stderr` is used as the rejection
     reason.
   - `Other`: Warning. A non-fatal failure occurred; the CLI continues with a
-    warning.
+    warning, unless the hook sets [`"onError": "deny"`](#fail-closed-hooks).
 - **Silence is Mandatory**: Your script **must not** print any plain text to
   `stdout` other than the final JSON.
 
@@ -33,13 +33,57 @@ example, `BeforeTool`) contains an array of **hook definitions**.
 
 ### Hook configuration
 
-| Field         | Type     | Required  | Description                                                          |
-| :------------ | :------- | :-------- | :------------------------------------------------------------------- |
-| `type`        | `string` | **Yes**   | The execution engine. Currently only `"command"` is supported.       |
-| `command`     | `string` | **Yes\*** | The shell command to execute. (Required when `type` is `"command"`). |
-| `name`        | `string` | No        | A friendly name for identifying the hook in logs and CLI commands.   |
-| `timeout`     | `number` | No        | Execution timeout in milliseconds (default: 60000).                  |
-| `description` | `string` | No        | A brief explanation of the hook's purpose.                           |
+| Field         | Type     | Required  | Description                                                                                                   |
+| :------------ | :------- | :-------- | :------------------------------------------------------------------------------------------------------------ |
+| `type`        | `string` | **Yes**   | The execution engine. Currently only `"command"` is supported.                                                |
+| `command`     | `string` | **Yes\*** | The shell command to execute. (Required when `type` is `"command"`).                                          |
+| `name`        | `string` | No        | A friendly name for identifying the hook in logs and CLI commands.                                            |
+| `timeout`     | `number` | No        | Execution timeout in milliseconds (default: 60000).                                                           |
+| `description` | `string` | No        | A brief explanation of the hook's purpose.                                                                    |
+| `onError`     | `string` | No        | What to do when the hook fails: `"allow"` (default) or `"deny"`. See [Fail-closed hooks](#fail-closed-hooks). |
+
+### Fail-closed hooks
+
+By default, a hook that fails doesn't block anything: Gemini CLI shows a warning
+and continues. To block the action instead, set `onError` to `"deny"`:
+
+```json
+{
+  "hooks": {
+    "BeforeTool": [
+      {
+        "matcher": "run_shell_command",
+        "hooks": [
+          {
+            "name": "shell-guard",
+            "type": "command",
+            "command": "$GEMINI_PROJECT_DIR/.gemini/hooks/shell-guard.sh",
+            "timeout": 5000,
+            "onError": "deny"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+A hook fails when it does any of the following:
+
+- Can't be started.
+- Exceeds its `timeout`.
+- Exits with a code other than `0`, or is terminated by a signal.
+- Exits with code `0` but prints something other than a JSON object to `stdout`.
+  Printing nothing isn't a failure.
+
+With `"onError": "deny"`, a failure has the same effect as returning
+`"decision": "deny"` for that event, and the `reason` describes the failure. The
+rest of the failed hook's output is ignored, unless the hook itself returned a
+decision to block or stop.
+
+`onError` applies to `BeforeTool`, `AfterTool`, `BeforeAgent`, `BeforeModel`,
+and `AfterModel`. Other events can't be blocked, or treat `"deny"` as a retry
+(`AfterAgent`), so Gemini CLI shows a warning if you set `"deny"` there.
 
 ---
 

@@ -217,16 +217,26 @@ export class HookAggregator {
   }
 
   /**
-   * Merge outputs with later fields replacing earlier fields
+   * Merge outputs with later fields replacing earlier fields.
+   * A blocking decision is kept unless a later hook blocks as well, so that an
+   * "allow" from one hook can't override a "deny" from another.
    */
   private mergeWithFieldReplacement(outputs: HookOutput[]): HookOutput {
     let merged: HookOutput = {};
 
     for (const output of outputs) {
+      const keepDecision =
+        new DefaultHookOutput(merged).isBlockingDecision() &&
+        !new DefaultHookOutput(output).isBlockingDecision();
+
       // Later outputs override earlier ones
       merged = {
         ...merged,
         ...output,
+        ...(keepDecision && {
+          decision: merged.decision,
+          reason: merged.reason,
+        }),
         hookSpecificOutput: {
           ...merged.hookSpecificOutput,
           ...output.hookSpecificOutput,

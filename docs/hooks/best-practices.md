@@ -629,6 +629,25 @@ defaults to 60 seconds, but you should set stricter limits for fast hooks.
 }
 ```
 
+### Fail closed
+
+By default, a hook that crashes, times out, or prints invalid JSON lets the
+action continue. For hooks that enforce a security policy, set
+`"onError": "deny"` so that a broken hook blocks the action:
+
+```json
+{
+  "name": "security-check",
+  "type": "command",
+  "command": "./hooks/security.sh",
+  "timeout": 5000,
+  "onError": "deny"
+}
+```
+
+For the list of failures and supported events, see
+[Fail-closed hooks](../hooks/reference.md#fail-closed-hooks).
+
 ### Limit permissions
 
 Run hooks with minimal required permissions:

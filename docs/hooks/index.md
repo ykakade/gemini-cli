@@ -62,7 +62,7 @@ Hooks communicate via `stdin` (Input) and `stdout` (Output).
    call before the JSON will break parsing.**
 2. **Pollution = Failure**: If `stdout` contains non-JSON text, parsing will
    fail. The CLI will default to "Allow" and treat the entire output as a
-   `systemMessage`.
+   `systemMessage`, unless the hook sets `"onError": "deny"`.
 3. **Debug via Stderr**: Use `stderr` for **all** logging and debugging (for
    example, `echo "debug" >&2`). Gemini CLI captures `stderr` but never attempts
    to parse it as JSON.
@@ -77,6 +77,14 @@ execution:
 | **0**     | **Success**      | The `stdout` is parsed as JSON. **Preferred code** for all logic, including intentional blocks (for example, `{"decision": "deny"}`).                                        |
 | **2**     | **System Block** | **Critical Block**. The target action (tool, turn, or stop) is aborted. `stderr` is used as the rejection reason. High severity; used for security stops or script failures. |
 | **Other** | **Warning**      | Non-fatal failure. A warning is shown, but the interaction proceeds using original parameters.                                                                               |
+
+#### Hook failures
+
+By default, a hook that crashes, times out, or prints invalid JSON doesn't block
+anything. Gemini CLI shows a warning and continues. If a hook enforces a policy,
+set `"onError": "deny"` in its configuration so that a failure blocks the action
+instead. For details, see
+[Fail-closed hooks](../hooks/reference.md#fail-closed-hooks).
 
 #### Matchers
 
@@ -123,13 +131,14 @@ multiple layers in the following order of precedence (highest to lowest):
 
 #### Hook configuration fields
 
-| Field         | Type   | Required  | Description                                                          |
-| :------------ | :----- | :-------- | :------------------------------------------------------------------- |
-| `type`        | string | **Yes**   | The execution engine. Currently only `"command"` is supported.       |
-| `command`     | string | **Yes\*** | The shell command to execute. (Required when `type` is `"command"`). |
-| `name`        | string | No        | A friendly name for identifying the hook in logs and CLI commands.   |
-| `timeout`     | number | No        | Execution timeout in milliseconds (default: 60000).                  |
-| `description` | string | No        | A brief explanation of the hook's purpose.                           |
+| Field         | Type   | Required  | Description                                                                                           |
+| :------------ | :----- | :-------- | :---------------------------------------------------------------------------------------------------- |
+| `type`        | string | **Yes**   | The execution engine. Currently only `"command"` is supported.                                        |
+| `command`     | string | **Yes\*** | The shell command to execute. (Required when `type` is `"command"`).                                  |
+| `name`        | string | No        | A friendly name for identifying the hook in logs and CLI commands.                                    |
+| `timeout`     | number | No        | Execution timeout in milliseconds (default: 60000).                                                   |
+| `description` | string | No        | A brief explanation of the hook's purpose.                                                            |
+| `onError`     | string | No        | What to do when the hook fails: `"allow"` (default) or `"deny"`. See [Hook failures](#hook-failures). |
 
 ---
 

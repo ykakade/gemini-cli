@@ -470,6 +470,7 @@ describe('SettingsSchema', () => {
       expect(hookItemProperties.name.type).toBe('string');
       expect(hookItemProperties.description).toBeDefined();
       expect(hookItemProperties.description.type).toBe('string');
+      expect(hookItemProperties.onError.enum).toEqual(['allow', 'deny']);
     });
 
     it('should have gemmaModelRouter setting in schema', () => {

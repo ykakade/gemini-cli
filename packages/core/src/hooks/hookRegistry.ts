@@ -9,6 +9,7 @@ import {
   HookEventName,
   ConfigSource,
   HOOKS_CONFIG_FIELDS,
+  supportsFailClosed,
   type HookDefinition,
   type HookConfig,
 } from './types.js';
@@ -271,6 +272,9 @@ please review the project settings (.gemini/settings.json) and remove them.`;
 
         // Add source to hook config
         hookConfig.source = source;
+        if (!isDisabled) {
+          this.normalizeErrorPolicy(hookConfig, eventName, hookName);
+        }
 
         this.entries.push({
           config: hookConfig,
@@ -287,6 +291,36 @@ please review the project settings (.gemini/settings.json) and remove them.`;
           hookConfig,
         );
       }
+    }
+  }
+
+  /**
+   * Check the `onError` field, and warn if it can't work as written.
+   */
+  private normalizeErrorPolicy(
+    config: HookConfig,
+    eventName: HookEventName,
+    hookName: string,
+  ): void {
+    // Settings and extension files are not type-checked
+    const onError: unknown = config.onError;
+    if (onError === undefined || onError === 'allow') {
+      return;
+    }
+
+    if (onError !== 'deny') {
+      coreEvents.emitFeedback(
+        'warning',
+        `Hook "${hookName}" has an invalid onError value: ${JSON.stringify(onError)}. Expected "allow" or "deny". Using "deny".`,
+      );
+      config.onError = 'deny';
+    }
+
+    if (!supportsFailClosed(eventName)) {
+      coreEvents.emitFeedback(
+        'warning',
+        `Hook "${hookName}" sets onError to "deny", but ${eventName} hooks don't support it. If the hook fails, the CLI continues.`,
+      );
     }
   }
 

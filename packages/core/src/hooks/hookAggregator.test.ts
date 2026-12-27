@@ -425,6 +425,61 @@ describe('HookAggregator', () => {
     });
   });
 
+  describe('BeforeModel/AfterModel blocking decisions', () => {
+    const createResult = (
+      eventName: HookEventName,
+      output: HookOutput,
+    ): HookExecutionResult => ({
+      hookConfig: { type: HookType.Command, command: 'test', timeout: 1000 },
+      eventName,
+      success: true,
+      output,
+      duration: 1,
+    });
+
+    it.each([HookEventName.BeforeModel, HookEventName.AfterModel])(
+      'should not let a later allow override a deny for %s',
+      (eventName) => {
+        const { finalOutput } = aggregator.aggregateResults(
+          [
+            createResult(eventName, { decision: 'deny', reason: 'guard' }),
+            createResult(eventName, {
+              decision: 'allow',
+              reason: 'fine',
+              systemMessage: 'logged',
+            }),
+          ],
+          eventName,
+        );
+
+        expect(finalOutput?.getBlockingError()).toEqual({
+          blocked: true,
+          reason: 'guard',
+        });
+        expect(finalOutput?.systemMessage).toBe('logged');
+      },
+    );
+
+    it('should use the last decision when several hooks block', () => {
+      const { finalOutput } = aggregator.aggregateResults(
+        [
+          createResult(HookEventName.BeforeModel, {
+            decision: 'deny',
+            reason: 'first',
+          }),
+          createResult(HookEventName.BeforeModel, {
+            decision: 'block',
+            reason: 'second',
+          }),
+        ],
+        HookEventName.BeforeModel,
+      );
+
+      expect(finalOutput?.decision).toBe('block');
+      expect(finalOutput?.reason).toBe('second');
+    });
+  });
+
   describe('extractAdditionalContext', () => {
     it('should extract additional context from hook outputs', () => {
       const results: HookExecutionResult[] = [

@@ -1279,6 +1279,59 @@ try {
       });
     });
 
+    describe('Hook Error Handling - Fail Closed', () => {
+      it.each([
+        ['crashes', 'process.exit(1);', 'exited with code 1'],
+        [
+          'prints truncated JSON',
+          `console.log('{"decision": "deny"');`,
+          'stdout is not a valid JSON object',
+        ],
+        ['times out', 'setTimeout(() => {}, 60000);', 'timed out'],
+      ])(
+        'should block the tool when a hook with onError "deny" %s',
+        async (label, script, failure) => {
+          const testName = `should block the tool when a fail-closed hook ${label}`;
+          rig.setup(testName, {
+            fakeResponsesPath: join(
+              import.meta.dirname,
+              'hooks-system.block-tool.responses',
+            ),
+          });
+          const scriptPath = rig.createScript('failing_guard.cjs', script);
+          rig.setup(testName, {
+            settings: {
+              hooksConfig: { enabled: true },
+              hooks: {
+                BeforeTool: [
+                  {
+                    matcher: 'write_file',
+                    hooks: [
+                      {
+                        type: 'command',
+                        name: 'guard',
+                        command: normalizePath(`node "${scriptPath}"`),
+                        timeout: 2000,
+                        onError: 'deny',
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          });
+
+          const result = await rig.run({
+            args: 'Create a file called test.txt with content "Hello World"',
+          });
+
+          expect(result).toContain('Hook "guard" failed');
+          expect(result).toContain(failure);
+          expect(existsSync(join(rig.testDir!, 'test.txt'))).toBe(false);
+        },
+      );
+    });
+
     describe('Hook Telemetry and Observability', () => {
       it('should generate telemetry events for hook executions', async () => {
         rig.setup('should generate telemetry events for hook executions', {

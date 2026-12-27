@@ -3530,6 +3530,12 @@ export const SETTINGS_SCHEMA_DEFINITIONS: Record<
                 type: 'number',
                 description: 'Timeout in milliseconds for hook execution.',
               },
+              onError: {
+                type: 'string',
+                enum: ['allow', 'deny'],
+                description:
+                  'What to do when the hook crashes, times out, or prints invalid JSON. "allow" (default) shows a warning and continues. "deny" blocks the action.',
+              },
             },
           },
         },

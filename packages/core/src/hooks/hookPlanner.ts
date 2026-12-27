@@ -120,19 +120,30 @@ export class HookPlanner {
   }
 
   /**
-   * Deduplicate identical hook configurations
+   * Deduplicate identical hook configurations.
+   * If any of the duplicates has `onError: "deny"`, the remaining hook gets it,
+   * so a copy in another settings file can't switch it off.
    */
   private deduplicateHooks(entries: HookRegistryEntry[]): HookRegistryEntry[] {
-    const seen = new Set<string>();
+    const seen = new Map<string, number>();
     const deduplicated: HookRegistryEntry[] = [];
 
     for (const entry of entries) {
       const key = getHookKey(entry.config);
 
-      if (!seen.has(key)) {
-        seen.add(key);
+      const index = seen.get(key);
+
+      if (index === undefined) {
+        seen.set(key, deduplicated.length);
         deduplicated.push(entry);
       } else {
+        const kept = deduplicated[index];
+        if (entry.config.onError === 'deny' && kept.config.onError !== 'deny') {
+          deduplicated[index] = {
+            ...kept,
+            config: { ...kept.config, onError: 'deny' },
+          };
+        }
         debugLogger.debug(`Deduplicated hook: ${key}`);
       }
     }

@@ -704,6 +704,72 @@ describe('HookRegistry', () => {
     });
   });
 
+  describe('onError', () => {
+    const initializeWith = async (
+      eventName: HookEventName,
+      onError: unknown,
+    ) => {
+      vi.mocked(mockConfig.getHooks).mockReturnValue({
+        [eventName]: [
+          {
+            hooks: [
+              {
+                type: 'command',
+                name: 'guard',
+                command: './guard.sh',
+                onError,
+              },
+            ],
+          },
+        ],
+      } as unknown as { [K in HookEventName]?: HookDefinition[] });
+      await hookRegistry.initialize();
+      return hookRegistry.getAllHooks()[0].config.onError;
+    };
+
+    it.each(['allow', 'deny', undefined])(
+      'should accept %s without a warning',
+      async (onError) => {
+        expect(await initializeWith(HookEventName.BeforeTool, onError)).toBe(
+          onError,
+        );
+        expect(mockCoreEvents.emitFeedback).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['block', 'Deny', true, null])(
+      'should warn and use "deny" for the invalid value %j',
+      async (onError) => {
+        expect(await initializeWith(HookEventName.BeforeTool, onError)).toBe(
+          'deny',
+        );
+        expect(mockCoreEvents.emitFeedback).toHaveBeenCalledExactlyOnceWith(
+          'warning',
+          expect.stringContaining(JSON.stringify(onError)),
+        );
+      },
+    );
+
+    it.each([HookEventName.AfterAgent, HookEventName.SessionStart])(
+      'should warn that %s does not support "deny"',
+      async (eventName) => {
+        await initializeWith(eventName, 'deny');
+
+        expect(mockCoreEvents.emitFeedback).toHaveBeenCalledExactlyOnceWith(
+          'warning',
+          expect.stringContaining(`${eventName} hooks don't support it`),
+        );
+      },
+    );
+
+    it('should not warn about a disabled hook', async () => {
+      vi.mocked(mockConfig.getDisabledHooks).mockReturnValue(['guard']);
+      await initializeWith(HookEventName.AfterAgent, 'deny');
+
+      expect(mockCoreEvents.emitFeedback).not.toHaveBeenCalled();
+    });
+  });
+
   describe('project hook warnings', () => {
     it('should check for untrusted project hooks when folder is trusted', async () => {
       const projectHooks = {

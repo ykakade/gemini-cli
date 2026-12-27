@@ -9,6 +9,8 @@ import {
   HookEventName,
   ConfigSource,
   HookType,
+  supportsFailClosed,
+  createHookOutput,
   type HookConfig,
   type CommandHookConfig,
   type RuntimeHookConfig,
@@ -79,21 +81,21 @@ export class HookRunner {
     }
 
     try {
-      if (hookConfig.type === HookType.Runtime) {
-        return await this.executeRuntimeHook(
-          hookConfig,
-          eventName,
-          input,
-          startTime,
-        );
-      }
-
-      return await this.executeCommandHook(
-        hookConfig,
-        eventName,
-        input,
-        startTime,
-      );
+      const result =
+        hookConfig.type === HookType.Runtime
+          ? await this.executeRuntimeHook(
+              hookConfig,
+              eventName,
+              input,
+              startTime,
+            )
+          : await this.executeCommandHook(
+              hookConfig,
+              eventName,
+              input,
+              startTime,
+            );
+      return this.applyErrorPolicy(result);
     } catch (error) {
       const duration = Date.now() - startTime;
       const hookId =
@@ -103,14 +105,78 @@ export class HookRunner {
       const errorMessage = `Hook execution failed for event '${eventName}' (hook: ${hookId}): ${error}`;
       debugLogger.warn(`Hook execution error (non-fatal): ${errorMessage}`);
 
-      return {
+      return this.applyErrorPolicy({
         hookConfig,
         eventName,
         success: false,
         error: error instanceof Error ? error : new Error(errorMessage),
         duration,
-      };
+      });
     }
+  }
+
+  /**
+   * Turn a failed hook into a "deny" decision if it is configured with
+   * `onError: "deny"`. The output of a failed hook can't be trusted, so it is
+   * replaced, unless the hook already managed to block or stop.
+   */
+  private applyErrorPolicy(result: HookExecutionResult): HookExecutionResult {
+    const { hookConfig, eventName, output } = result;
+    if (hookConfig.onError !== 'deny' || !supportsFailClosed(eventName)) {
+      return result;
+    }
+
+    const failure = this.describeFailure(result);
+    if (!failure) {
+      return result;
+    }
+
+    if (output) {
+      const parsed = createHookOutput(eventName, output);
+      if (parsed.isBlockingDecision() || parsed.shouldStopExecution()) {
+        return result;
+      }
+    }
+
+    const hookId = hookConfig.name || hookConfig.command || 'unknown';
+    const reason = `Hook "${hookId}" failed and is configured to deny on error: ${failure}`;
+    debugLogger.warn(reason);
+
+    return {
+      ...result,
+      success: false,
+      error: result.error ?? new Error(failure),
+      output: { decision: 'deny', reason },
+      outputFormat: undefined,
+    };
+  }
+
+  /**
+   * Describe why a hook did not reach a decision, or return undefined if it did.
+   */
+  private describeFailure(result: HookExecutionResult): string | undefined {
+    if (result.error) {
+      return result.error.message;
+    }
+
+    if (!result.success) {
+      const status = result.exitCode
+        ? `exited with code ${result.exitCode}`
+        : 'was terminated by a signal';
+      const details = result.stderr?.trim();
+      return details ? `${status}: ${details}` : status;
+    }
+
+    // Printing nothing is a valid way to allow, but anything on stdout has to be
+    // a JSON object. Plain text could be a decision that got truncated.
+    if (
+      result.stdout?.trim() &&
+      (result.outputFormat !== 'json' || Array.isArray(result.output))
+    ) {
+      return 'stdout is not a valid JSON object';
+    }
+
+    return undefined;
   }
 
   /**

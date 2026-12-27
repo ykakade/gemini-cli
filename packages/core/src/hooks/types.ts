@@ -68,6 +68,33 @@ export enum HookType {
 }
 
 /**
+ * What to do with the guarded action when a hook fails to reach a decision:
+ * - `allow`: warn and continue (default)
+ * - `deny`: block the action, as if the hook had returned a "deny" decision
+ */
+export type HookErrorPolicy = 'allow' | 'deny';
+
+/**
+ * Events where a "deny" decision blocks something, so `onError: "deny"` has a
+ * meaning. AfterAgent is left out on purpose: "deny" forces a retry there, and
+ * a hook that keeps failing would keep the agent retrying.
+ */
+const FAIL_CLOSED_EVENTS: ReadonlySet<HookEventName> = new Set([
+  HookEventName.BeforeTool,
+  HookEventName.AfterTool,
+  HookEventName.BeforeAgent,
+  HookEventName.BeforeModel,
+  HookEventName.AfterModel,
+]);
+
+/**
+ * Returns true if hooks for the event can use `onError: "deny"`.
+ */
+export function supportsFailClosed(eventName: HookEventName): boolean {
+  return FAIL_CLOSED_EVENTS.has(eventName);
+}
+
+/**
  * Hook action function
  */
 export type HookAction = (
@@ -88,6 +115,8 @@ export interface RuntimeHookConfig {
   source?: ConfigSource;
   /** Maximum time allowed for hook execution in milliseconds */
   timeout?: number;
+  /** What to do when the hook fails. Defaults to `allow`. */
+  onError?: HookErrorPolicy;
 }
 
 /**
@@ -100,6 +129,8 @@ export interface CommandHookConfig {
   name?: string;
   description?: string;
   timeout?: number;
+  /** What to do when the hook fails. Defaults to `allow`. */
+  onError?: HookErrorPolicy;
   source?: ConfigSource;
   env?: Record<string, string>;
 }
