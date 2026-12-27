@@ -8,6 +8,7 @@ import * as fs from 'node:fs/promises';
 import * as fsSync from 'node:fs';
 import * as dotenv from 'dotenv';
 import * as path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { ExtensionStorage } from './storage.js';
 import type { ExtensionConfig } from '../extension.js';
@@ -139,24 +140,93 @@ export async function maybePromptForSettings(
 }
 
 function formatEnvContent(settings: Record<string, string>): string {
-  let envContent = '';
-  for (const [key, value] of Object.entries(settings)) {
-    if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key)) {
-      throw new Error(
-        `Invalid environment variable name: "${key}". Must contain only alphanumeric characters and underscores.`,
-      );
-    }
-    if (value.includes('\n') || value.includes('\r')) {
-      throw new Error(
-        `Invalid environment variable value for "${key}". Values cannot contain newlines.`,
-      );
-    }
-    const formattedValue = value.includes(' ')
-      ? `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
-      : value;
-    envContent += `${key}=${formattedValue}\n`;
+  return Object.entries(settings)
+    .map(([key, value]) => `${formatEnvAssignment(key, value)}\n`)
+    .join('');
+}
+
+function formatEnvAssignment(key: string, value: string): string {
+  if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key)) {
+    throw new Error(
+      `Invalid environment variable name: "${key}". Must contain only alphanumeric characters and underscores.`,
+    );
   }
-  return envContent;
+  if (value.includes('\n') || value.includes('\r')) {
+    throw new Error(
+      `Invalid environment variable value for "${key}". Values cannot contain newlines.`,
+    );
+  }
+  return `${key}=${formatEnvValue(key, value)}`;
+}
+
+/**
+ * Picks a notation that dotenv reads back as exactly `value`. dotenv has no
+ * escape sequences for quotes or backslashes, so the only option is to choose
+ * a quote style that the value does not conflict with.
+ */
+function formatEnvValue(key: string, value: string): string {
+  if (!/[\s#'"`]/.test(value)) {
+    return value;
+  }
+  // A backslash right before the closing quote would escape it.
+  if (!value.endsWith('\\')) {
+    // dotenv expands \n and \r inside double quotes.
+    if (!/["\\]/.test(value)) {
+      return `"${value}"`;
+    }
+    for (const quote of ["'", '`']) {
+      if (!value.includes(quote)) {
+        return `${quote}${value}${quote}`;
+      }
+    }
+  }
+  // Unquoted values are taken literally up to a '#', apart from surrounding
+  // whitespace and a leading quote.
+  if (!value.includes('#') && !/^['"`]/.test(value) && value === value.trim()) {
+    return value;
+  }
+  throw new Error(
+    `Invalid environment variable value for "${key}". This combination of quotes, backslashes, "#" and whitespace cannot be stored in a .env file.`,
+  );
+}
+
+/**
+ * Matches one assignment the way dotenv does, split into: indentation and
+ * `export`, key, value, trailing comment, and line ending.
+ */
+const ENV_ASSIGNMENT =
+  /^([^\S\r\n]*(?:export\s+)?)([\w.-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?([^\S\r\n]*(?:#.*)?)$(\r?\n)?/gm;
+
+function removeEnvAssignments(content: string, key: string): string {
+  return content.replace(
+    ENV_ASSIGNMENT,
+    (assignment: string, _prefix: string, assignedKey: string) =>
+      assignedKey === key ? '' : assignment,
+  );
+}
+
+function setEnvAssignment(content: string, key: string, value: string): string {
+  const newAssignment = formatEnvAssignment(key, value);
+  // If a key is assigned more than once, dotenv uses the last one.
+  const existing = [...content.matchAll(ENV_ASSIGNMENT)]
+    .filter((match) => match[2] === key)
+    .at(-1);
+
+  if (!existing) {
+    const eol = content.includes('\r\n') ? '\r\n' : '\n';
+    const separator = content && !content.endsWith('\n') ? eol : '';
+    return `${content}${separator}${newAssignment}${eol}`;
+  }
+
+  const [assignment, prefix, , oldValue = '', comment, lineEnding = ''] =
+    existing;
+  // An unquoted value also captures the whitespace in front of a comment.
+  const padding = oldValue.slice(oldValue.trimEnd().length);
+  return (
+    content.slice(0, existing.index) +
+    `${prefix}${newAssignment}${padding}${comment}${lineEnding}` +
+    content.slice(existing.index + assignment.length)
+  );
 }
 
 export async function promptForSetting(
@@ -286,25 +356,36 @@ export async function updateSetting(
     envContent = await fs.readFile(envFilePath, 'utf-8');
   }
 
-  const parsedEnv = dotenv.parse(envContent);
-  if (!newValue) {
-    delete parsedEnv[settingToUpdate.envVar];
+  // In workspace scope this is the project's own .env file, so edit only the
+  // affected assignments and leave everything else as the user wrote it.
+  const { envVar } = settingToUpdate;
+  let newEnvContent = newValue
+    ? setEnvAssignment(envContent, envVar, newValue)
+    : removeEnvAssignments(envContent, envVar);
+
+  const expectedEnv = dotenv.parse(envContent);
+  if (newValue) {
+    expectedEnv[envVar] = newValue;
   } else {
-    parsedEnv[settingToUpdate.envVar] = newValue;
+    delete expectedEnv[envVar];
   }
 
-  // We only want to write back the variables that are not sensitive.
-  const nonSensitiveSettings: Record<string, string> = {};
-  const sensitiveEnvVars = new Set(
-    settings.filter((s) => s.sensitive).map((s) => s.envVar),
-  );
-  for (const [key, value] of Object.entries(parsedEnv)) {
-    if (!sensitiveEnvVars.has(key)) {
-      nonSensitiveSettings[key] = value;
+  // Sensitive values belong in the keychain, never in the .env file.
+  for (const setting of settings) {
+    if (setting.sensitive) {
+      newEnvContent = removeEnvAssignments(newEnvContent, setting.envVar);
+      delete expectedEnv[setting.envVar];
     }
   }
 
-  const newEnvContent = formatEnvContent(nonSensitiveSettings);
+  // Malformed content, such as an unterminated quote, can make an edit spill
+  // over into other variables. Refuse to write rather than corrupt them.
+  if (!isDeepStrictEqual(dotenv.parse(newEnvContent), expectedEnv)) {
+    throw new Error(
+      `Cannot update "${envVar}" in ${envFilePath} without changing other variables. Check the file for unbalanced quotes.`,
+    );
+  }
+
   await fs.writeFile(envFilePath, newEnvContent);
 }
 

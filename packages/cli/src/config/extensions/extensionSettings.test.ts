@@ -398,6 +398,33 @@ describe('extensionSettings', () => {
       expect(actualContent).toBe('VAR1="a value with spaces"\n');
     });
 
+    it('should keep special characters when settings are carried over', async () => {
+      const config: ExtensionConfig = {
+        name: 'test-ext',
+        version: '1.0.0',
+        settings: [
+          { name: 's1', description: 'd1', envVar: 'VAR1' },
+          { name: 's2', description: 'd2', envVar: 'VAR2' },
+        ],
+      };
+      const previousSettings = {
+        VAR1: 'C:\\Program Files\\nodejs',
+        VAR2: 'https://app.example.com/#/team/7',
+      };
+
+      await maybePromptForSettings(
+        config,
+        '12345',
+        mockRequestSetting,
+        config,
+        previousSettings,
+      );
+
+      expect(
+        await getScopedEnvContents(config, '12345', ExtensionSettingScope.USER),
+      ).toEqual(previousSettings);
+    });
+
     it('should not set sensitive settings if the value is empty during initial setup', async () => {
       const config: ExtensionConfig = {
         name: 'test-ext',
@@ -917,7 +944,7 @@ describe('extensionSettings', () => {
       expect(actualContent).toContain('VAR1="value with spaces"');
     });
 
-    it('should escape quotes in values', async () => {
+    it('should keep quotes in values', async () => {
       mockRequestSetting.mockResolvedValue('value with "quotes"');
 
       await updateSetting(
@@ -931,7 +958,148 @@ describe('extensionSettings', () => {
 
       const expectedEnvPath = path.join(extensionDir, '.env');
       const actualContent = await fsPromises.readFile(expectedEnvPath, 'utf-8');
-      expect(actualContent).toContain('VAR1="value with \\"quotes\\""');
+      expect(actualContent).toContain(`VAR1='value with "quotes"'`);
+    });
+
+    it.each([
+      ['a URL with a fragment', 'https://app.example.com/#/team/7'],
+      ['a leading hash', '#ff8800'],
+      ['a Windows path', 'C:\\Users\\me'],
+      ['a Windows path with spaces', 'C:\\Program Files\\Git'],
+      ['a path containing \\n and \\r', 'C:\\Program Files\\nodejs\\repo'],
+      ['a path ending in a backslash', 'C:\\Program Files\\'],
+      ['surrounding double quotes', '"quoted"'],
+      ['an unmatched leading quote', "'tis"],
+      ['mixed quotes and a hash', `it's "a" #1`],
+      ['every quote style', 'a "b" \'c\' `d`'],
+      ['surrounding whitespace', '  padded  '],
+    ])('should read back %s exactly as entered', async (_, value) => {
+      mockRequestSetting.mockResolvedValue(value);
+
+      // The second update must not re-encode what the first one wrote.
+      for (let i = 0; i < 2; i++) {
+        await updateSetting(
+          config,
+          '12345',
+          'VAR1',
+          mockRequestSetting,
+          ExtensionSettingScope.USER,
+          tempWorkspaceDir,
+        );
+        const contents = await getScopedEnvContents(
+          config,
+          '12345',
+          ExtensionSettingScope.USER,
+        );
+        expect(contents['VAR1']).toBe(value);
+      }
+    });
+
+    it('should reject a value that .env syntax cannot represent', async () => {
+      const envPath = path.join(extensionDir, '.env');
+      mockRequestSetting.mockResolvedValue('# "a" \'b\' `c`');
+
+      await expect(
+        updateSetting(
+          config,
+          '12345',
+          'VAR1',
+          mockRequestSetting,
+          ExtensionSettingScope.USER,
+          tempWorkspaceDir,
+        ),
+      ).rejects.toThrow(/Invalid environment variable value/);
+      expect(await fsPromises.readFile(envPath, 'utf-8')).toBe('VAR1=value1\n');
+    });
+
+    describe('with an existing workspace .env', () => {
+      const updateWorkspaceEnv = async (content: string, newValue: string) => {
+        const envPath = path.join(tempWorkspaceDir, '.env');
+        await fsPromises.writeFile(envPath, content);
+        mockRequestSetting.mockResolvedValue(newValue);
+        await updateSetting(
+          config,
+          '12345',
+          'VAR1',
+          mockRequestSetting,
+          ExtensionSettingScope.WORKSPACE,
+          tempWorkspaceDir,
+        );
+        return fsPromises.readFile(envPath, 'utf-8');
+      };
+
+      const unmanaged = [
+        '# local database',
+        'DB_PASSWORD="abc#123"',
+        '',
+        "export TOKEN='a b' # don't share",
+        'dotted.key=1',
+        'PRIVATE_KEY="-----BEGIN KEY-----',
+        'VAR1=not-an-assignment',
+        '-----END KEY-----"',
+        '',
+      ].join('\n');
+
+      it('should append a new setting without touching other lines', async () => {
+        expect(await updateWorkspaceEnv(unmanaged, 'a#b')).toBe(
+          `${unmanaged}VAR1="a#b"\n`,
+        );
+      });
+
+      it('should add a missing final newline before appending', async () => {
+        expect(await updateWorkspaceEnv('A=1', 'new')).toBe('A=1\nVAR1=new\n');
+      });
+
+      it('should replace only the value of an existing setting', async () => {
+        expect(
+          await updateWorkspaceEnv(
+            `${unmanaged}  export VAR1="old" # note\nLAST=1`,
+            'new',
+          ),
+        ).toBe(`${unmanaged}  export VAR1=new # note\nLAST=1`);
+      });
+
+      it('should update the last assignment, which is the one that wins', async () => {
+        expect(await updateWorkspaceEnv('VAR1=a\nVAR1=b\n', 'new')).toBe(
+          'VAR1=a\nVAR1=new\n',
+        );
+      });
+
+      it('should fill in an empty assignment', async () => {
+        expect(await updateWorkspaceEnv('VAR1=\nLAST=1\n', 'new')).toBe(
+          'VAR1=new\nLAST=1\n',
+        );
+      });
+
+      it('should remove every assignment of a cleared setting', async () => {
+        expect(
+          await updateWorkspaceEnv(`VAR1=a\n${unmanaged}VAR1=b\nLAST=1\n`, ''),
+        ).toBe(`${unmanaged}LAST=1\n`);
+      });
+
+      it('should keep CRLF line endings', async () => {
+        expect(await updateWorkspaceEnv('A="1#2"\r\nVAR1=a\r\n', 'new')).toBe(
+          'A="1#2"\r\nVAR1=new\r\n',
+        );
+        expect(await updateWorkspaceEnv('A="1#2"\r\n', 'new')).toBe(
+          'A="1#2"\r\nVAR1=new\r\n',
+        );
+      });
+
+      it('should not write the file if another variable would change', async () => {
+        // The unterminated quote would pair up with the opening quote of the new
+        // value, and dotenv would read the rest of that line as a comment.
+        const content = 'BROKEN="abc\n';
+        await expect(updateWorkspaceEnv(content, '#ff8800')).rejects.toThrow(
+          /other variables/,
+        );
+        expect(
+          await fsPromises.readFile(
+            path.join(tempWorkspaceDir, '.env'),
+            'utf-8',
+          ),
+        ).toBe(content);
+      });
     });
   });
 });
