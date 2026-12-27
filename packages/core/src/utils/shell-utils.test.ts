@@ -22,6 +22,7 @@ import {
   splitCommands,
   stripShellWrapper,
   extractWrappedShellCommands,
+  getNormalizedCommandForms,
   commandInvokesExecutable,
   normalizeCommand,
   hasRedirection,
@@ -1445,5 +1446,86 @@ describe('detectCommandSubstitution & extractWrappedShellCommands (wrapper bypas
         commandInvokesExecutable("pwsh -c 'echo ‘$(git diff)’'", gitTargets),
       ).toBe(false);
     });
+  });
+});
+
+describe('getNormalizedCommandForms', () => {
+  beforeEach(() => {
+    mockPlatform.mockReturnValue('linux');
+  });
+
+  it.each([
+    ['touch x', ['touch x']],
+    ['/usr/bin/touch x', ['/usr/bin/touch x', 'touch x']],
+    ['\\touch x', ['touch x']],
+    ["t'o'uch x", ['touch x']],
+    ['"touch" "x"', ['touch x']],
+    ["$'\\x74ouch' x", ['touch x']],
+    ['FOO=1 BAR="a b" touch x', ['touch x']],
+    ['env FOO=1 touch x', ['env FOO=1 touch x', 'touch x']],
+    ['Rscript a.R', ['Rscript a.R', 'rscript a.R']],
+    [
+      '/usr/bin/env -u A nice -n 5 /bin/touch x',
+      [
+        '/usr/bin/env -u A nice -n 5 /bin/touch x',
+        'env -u A nice -n 5 /bin/touch x',
+        'nice -n 5 /bin/touch x',
+        '/bin/touch x',
+        'touch x',
+      ],
+    ],
+    ['command -v touch', ['command -v touch']],
+    ['echo "touch x"', ['echo touch x']],
+  ])('should normalize %s', (command, forms) => {
+    expect(getNormalizedCommandForms(command)).toEqual({
+      forms,
+      hasDynamicProgramName: false,
+    });
+  });
+
+  it.each(['a; b', 'a && b', '(a)', 'if a; then b; fi', '', "a 'b"])(
+    'should return no forms for %j',
+    (command) => {
+      expect(getNormalizedCommandForms(command).forms).toEqual([]);
+    },
+  );
+
+  it.each([
+    '$X a',
+    '"$X" a',
+    '${X} a',
+    '$(echo touch) a',
+    '$(/bin/echo touch) a',
+    '`echo touch` a',
+    'env $X a',
+    'to$X a',
+    '/bin/$X a',
+    // Bash splits an unquoted value, so $DIR can hold the program name.
+    '$DIR/run a',
+    '"${X:-/bin/touch}" a',
+    '/usr/bin/tou?h a',
+    '/usr/bin/t* a',
+    '/usr/bin/[t]ouch a',
+    'to{uch,x} a',
+    '/bin{/touch,/x} a',
+  ])('should report a dynamic program name for %s', (command) => {
+    expect(getNormalizedCommandForms(command).hasDynamicProgramName).toBe(true);
+  });
+
+  it.each([
+    'touch $X',
+    'touch $(echo a) *.txt {a,b}',
+    'X=$(echo a) touch b',
+    "'$X' a",
+    '\\$X a',
+    '$HOME/bin/tool a',
+    '${HOME}/bin/tool a',
+    '"$DIR/bin"/tool a',
+    '"${DIR}/tool" a',
+    '~/bin/tool a',
+  ])('should not report a dynamic program name for %s', (command) => {
+    expect(getNormalizedCommandForms(command).hasDynamicProgramName).toBe(
+      false,
+    );
   });
 });

@@ -588,6 +588,29 @@ name = "allowed-path"
       );
       expect(getErrors(result)).toHaveLength(0);
     });
+
+    it('should keep the command prefix that each rule was built from', async () => {
+      const result = await runLoadPoliciesFromToml(`
+[[rule]]
+toolName = "run_shell_command"
+commandPrefix = ["rm", "git push"]
+decision = "deny"
+priority = 100
+
+[[rule]]
+toolName = "run_shell_command"
+commandRegex = "ls"
+decision = "deny"
+priority = 90
+`);
+
+      expect(result.errors).toHaveLength(0);
+      expect(result.rules.map((rule) => rule.commandPrefix)).toEqual([
+        'rm',
+        'git push',
+        undefined,
+      ]);
+    });
   });
 
   describe('Linear-time regex engine', () => {

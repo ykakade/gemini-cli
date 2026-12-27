@@ -481,9 +481,10 @@ export async function loadPoliciesFromToml(
               rule.commandPrefix,
               rule.commandRegex,
             );
+            const commandPrefixes = [rule.commandPrefix ?? []].flat();
 
             // For each argsPattern, expand toolName arrays
-            return argsPatterns.flatMap((argsPattern) => {
+            return argsPatterns.flatMap((argsPattern, patternIndex) => {
               const toolNames: string[] = Array.isArray(rule.toolName)
                 ? rule.toolName
                 : [rule.toolName];
@@ -571,6 +572,10 @@ export async function loadPoliciesFromToml(
                   }
 
                   policyRule.argsPattern = compiled.regex;
+                  // buildArgsPatterns() returns one pattern for each prefix.
+                  if (commandPrefixes.length > 0) {
+                    policyRule.commandPrefix = commandPrefixes[patternIndex];
+                  }
                 }
 
                 return policyRule;

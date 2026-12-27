@@ -3286,9 +3286,18 @@ function tokenizeForWrapperInspection(
   return tokens;
 }
 
+/**
+ * Walks a single command and returns its executable and any shell payloads it
+ * wraps.
+ *
+ * @param onCommandWord Called for each word that is run as a program: every
+ *   transparent prefix utility (`env`, `sudo`, `timeout`, ...) from the outside
+ *   in, and then the executable itself.
+ */
 function inspectSegmentWrappersAndExecutable(
   segment: string,
   shell?: ShellType,
+  onCommandWord?: (tokens: readonly WrapperWordToken[], index: number) => void,
 ): {
   executable: string | null;
   wrappers: ExtractedShellWrapperPayload[];
@@ -3316,6 +3325,8 @@ function inspectSegmentWrappersAndExecutable(
       idx++;
       continue;
     }
+
+    onCommandWord?.(tokens, idx);
 
     const baseName = normalizeWrapperExecutable(tok.value);
 
@@ -4216,6 +4227,160 @@ export function extractWrappedShellCommands(
     }
   }
   return payloads;
+}
+
+/**
+ * Returns true if bash computes the program name of a command word when the
+ * command runs, so the name can't be read from the command text. This covers
+ * variables, command substitution, globs, and brace expansion.
+ *
+ * An expansion in the directory part doesn't hide the program name, so
+ * `"$DIR"/touch` and `$HOME/bin/touch` are not dynamic. Other unquoted
+ * variables are, because bash splits their value into words.
+ */
+function hasDynamicProgramName(rawWord: string): boolean {
+  // Reduce the word to the characters that matter. `$` is an unquoted
+  // expansion, `%` is an expansion in double quotes, and `x` is literal text.
+  let outline = '';
+  let inDoubleQuote = false;
+  for (let i = 0; i < rawWord.length; i++) {
+    const ch = rawWord[i];
+    if (ch === '\\') {
+      i++;
+      outline += rawWord[i] === '/' ? '/' : 'x';
+    } else if (ch === '"') {
+      inDoubleQuote = !inDoubleQuote;
+    } else if (!inDoubleQuote && ch === "'") {
+      const isAnsiC = rawWord[i - 1] === '$' && outline.endsWith('$');
+      if (isAnsiC) {
+        outline = outline.slice(0, -1);
+      }
+      for (i++; i < rawWord.length && rawWord[i] !== "'"; i++) {
+        if (isAnsiC && rawWord[i] === '\\') {
+          i++;
+        }
+        outline += rawWord[i] === '/' ? '/' : 'x';
+      }
+    } else if (ch === '$') {
+      // $"..." is a translated string, not an expansion.
+      if (inDoubleQuote || rawWord[i + 1] !== '"') {
+        outline += inDoubleQuote ? '%' : '$';
+      }
+    } else if (
+      /[\w./{}`]/.test(ch) ||
+      (!inDoubleQuote && /[*?[\],]/.test(ch))
+    ) {
+      outline += ch;
+    } else {
+      outline += 'x';
+    }
+  }
+
+  outline = outline.replace(/^\$(?:HOME|\{HOME\})\//, '/');
+  const nameIndex = outline.lastIndexOf('/') + 1;
+  const directory = outline
+    .slice(0, nameIndex)
+    .replace(/%(?:\w+|\{\w+\})/g, 'x');
+  const programName = outline.slice(nameIndex);
+  const bracketIndex = programName.indexOf('[');
+  return (
+    /[$%`]/.test(directory + programName) ||
+    /[*?]/.test(programName) ||
+    (bracketIndex !== -1 && programName.includes(']', bracketIndex + 2)) ||
+    (outline.match(/\{[^{}]*\}/g) ?? []).some(
+      (braces) => braces.includes(',') || braces.includes('..'),
+    )
+  );
+}
+
+/**
+ * Returns the text of the command if it is exactly one simple command, or null
+ * if it is a compound command or can't be parsed.
+ */
+function getSimpleCommandText(
+  command: string,
+  shell: ShellType,
+): string | null {
+  const trimmed = trimShellCommand(command, shell);
+  if (shell !== 'bash' || !bashLanguage) {
+    const segments = splitShellSegmentsForWrapperInspection(trimmed, shell);
+    return segments.length === 1 ? segments[0] : null;
+  }
+  const tree = parseCommandTree(trimmed);
+  if (!tree) {
+    return null;
+  }
+  try {
+    const statements = tree.rootNode.namedChildren.filter(
+      (node) => node && node.type !== 'comment',
+    );
+    const statement = statements[0];
+    if (
+      tree.rootNode.hasError ||
+      statements.length !== 1 ||
+      statement?.type !== 'command'
+    ) {
+      return null;
+    }
+    return trimmed.slice(statement.startIndex, statement.endIndex);
+  } finally {
+    tree.delete();
+  }
+}
+
+export interface NormalizedCommandForms {
+  /** Equivalent spellings of the command, without duplicates. */
+  forms: string[];
+  /** True if a program name is only known when the command runs. */
+  hasDynamicProgramName: boolean;
+}
+
+/**
+ * Rewrites a simple command into the plain spellings that a policy author would
+ * expect it to match. For example, `FOO=1 env \/usr/bin/t'ou'ch x` gives
+ * `env /usr/bin/touch x`, `/usr/bin/touch x`, and `touch x`.
+ *
+ * Quotes, escapes, redirections, and leading assignments are removed, and
+ * prefix utilities such as `env` or `sudo` are peeled off one at a time. The
+ * result is only meant for matching. It loses argument boundaries, so it must
+ * never be executed or used to grant a permission.
+ *
+ * Compound commands return no forms. Callers are expected to split them first.
+ */
+export function getNormalizedCommandForms(
+  command: string,
+): NormalizedCommandForms {
+  const { shell } = getShellConfiguration();
+  const forms = new Set<string>();
+  let hasDynamicName = false;
+
+  const segment = getSimpleCommandText(command, shell);
+  if (segment) {
+    inspectSegmentWrappersAndExecutable(segment, shell, (tokens, index) => {
+      const { raw, value } = tokens[index];
+      if (shell === 'bash' && hasDynamicProgramName(raw)) {
+        hasDynamicName = true;
+      }
+      const args = tokens.slice(index + 1).map((token) => token.value);
+      const separatorIndex = Math.max(
+        value.lastIndexOf('/'),
+        value.lastIndexOf('\\'),
+      );
+      // The last name is lowercase and has no .exe suffix, for file systems
+      // that ignore case.
+      for (const name of [
+        value,
+        value.slice(separatorIndex + 1),
+        normalizeWrapperExecutable(value),
+      ]) {
+        if (name) {
+          forms.add([name, ...args].join(' '));
+        }
+      }
+    });
+  }
+
+  return { forms: [...forms], hasDynamicProgramName: hasDynamicName };
 }
 
 export function stripShellWrapper(command: string): string {

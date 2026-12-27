@@ -422,7 +422,8 @@ itself. For the tool's invocation arguments, see [Shell tool](/docs/tools/shell)
 and [Tools reference](/docs/reference/tools#available-tools).
 
 - `commandPrefix`: Matches if the `command` argument starts with the given
-  string.
+  string. In `deny` and `ask_user` rules, it also matches
+  [other spellings of the same command](#command-spellings-in-restrictive-rules).
 - `commandRegex`: Matches if the `command` argument matches the given regular
   expression. The pattern uses the same RE2 syntax as
   [`argsPattern`](#arguments-pattern).
@@ -438,6 +439,33 @@ commandPrefix = "git"
 decision = "ask_user"
 priority = 100
 ```
+
+#### Command spellings in restrictive rules
+
+A `deny` or `ask_user` rule with `commandPrefix` also applies when the same
+program is written in another way. For example, a rule with
+`commandPrefix = "rm"` also matches these commands:
+
+- **Paths:** `/bin/rm file` and `./rm file`
+- **Quotes and escapes:** `\rm file` and `r'm' file`
+- **Leading assignments:** `FOO=1 rm file`
+- **Prefix utilities:** `env rm file`, `sudo rm file`, `timeout 5 rm file`, and
+  `xargs rm`
+
+If the shell computes the program name when the command runs, as in `$CMD file`
+or `$(echo rm) file`, the policy engine can't compare it with your rules. It
+asks for confirmation if a restrictive `commandPrefix` rule could apply. In
+non-interactive mode, the command is denied. This check covers bash syntax only.
+
+Rule priority still decides which rule wins. `allow` rules match only the
+literal command text, so `commandPrefix = "git"` doesn't allow `/tmp/git`. The
+`commandRegex` and `argsPattern` fields also match only the literal text.
+
+<!-- prettier-ignore -->
+> [!WARNING]
+> Command rules aren't a security boundary. A command can still run a program
+> indirectly, for example from a script or an interpreter such as `python3`. To
+> isolate commands from your system, use [sandboxing](/docs/cli/sandbox).
 
 ### Special syntax for MCP tools
 

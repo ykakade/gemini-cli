@@ -16,6 +16,7 @@ import {
   isDefaultParseCommandDetails,
   stripShellWrapper,
   extractWrappedShellCommands,
+  getNormalizedCommandForms,
   commandInvokesExecutable,
   hasRedirection,
   hasRedirectionAsync,
@@ -891,6 +892,65 @@ export class PolicyEngine {
   }
 
   /**
+   * Finds the strictest `commandPrefix` restriction that applies to another
+   * spelling of the same shell command, for example `/usr/bin/rm`, `\rm`, or
+   * `env rm` for a rule with the prefix `rm`.
+   *
+   * This can only restrict a command. ALLOW rules keep matching the literal
+   * command text, because the normalized forms lose detail.
+   *
+   * @param matchesRule Tests a rule against the call with a replaced command. An
+   *   undefined command tests everything except the rule's args pattern.
+   * @param literalMatch The rule that matched the literal command. Rules with a
+   *   lower priority are not considered.
+   */
+  private async findNormalizedCommandRestriction(
+    command: string,
+    literalMatch: PolicyRule | undefined,
+    matchesRule: (rule: PolicyRule, command: string | undefined) => boolean,
+  ): Promise<CheckResult | undefined> {
+    const isRestriction = (rule: PolicyRule) =>
+      rule.commandPrefix !== undefined &&
+      rule.decision !== PolicyDecision.ALLOW;
+
+    const end = literalMatch ? this.rules.indexOf(literalMatch) : -1;
+    const candidateRules = (
+      end === -1 ? this.rules : this.rules.slice(0, end)
+    ).filter(
+      (rule) =>
+        (isRestriction(rule) || rule.decision === PolicyDecision.ALLOW) &&
+        !(this.disableAlwaysAllow && this.isAlwaysAllowRule(rule)) &&
+        matchesRule(rule, undefined),
+    );
+    if (!candidateRules.some(isRestriction)) {
+      return undefined;
+    }
+
+    await initializeShellParsers();
+    const { forms, hasDynamicProgramName } = getNormalizedCommandForms(command);
+
+    let restriction: CheckResult | undefined;
+    for (const form of forms) {
+      // Rules are sorted by priority, so a more specific ALLOW rule still wins
+      // over a broader restriction, as it does for the literal command.
+      const rule = candidateRules.find((r) => matchesRule(r, form));
+      if (rule?.decision === PolicyDecision.DENY) {
+        return { decision: PolicyDecision.DENY, rule };
+      }
+      if (rule?.decision === PolicyDecision.ASK_USER) {
+        restriction ??= { decision: PolicyDecision.ASK_USER, rule };
+      }
+    }
+
+    // The program name is computed at run time, so no rule can vouch that the
+    // command isn't a restricted one.
+    if (!restriction && hasDynamicProgramName) {
+      restriction = { decision: PolicyDecision.ASK_USER };
+    }
+    return restriction;
+  }
+
+  /**
    * Check if a tool call is allowed based on the configured policies.
    * Returns the decision and the matching rule (if any).
    */
@@ -967,6 +1027,7 @@ export class PolicyEngine {
 
     // Find the first matching rule (already sorted by priority)
     let matchedRule: PolicyRule | undefined;
+    let literalMatch: PolicyRule | undefined;
     let decision: PolicyDecision | undefined;
 
     // We also want to check legacy aliases for the tool name.
@@ -1010,6 +1071,7 @@ export class PolicyEngine {
           `[PolicyEngine.check] MATCHED rule: toolName=${rule.toolName}, decision=${rule.decision}, priority=${rule.priority}, argsPattern=${rule.argsPattern?.source || 'none'}`,
         );
 
+        literalMatch = rule;
         let ruleDecision = rule.decision;
         let hasTopLevelHeuristicDowngrade = false;
         if (
@@ -1106,6 +1168,39 @@ export class PolicyEngine {
         } else {
           decision = this.defaultDecision;
         }
+      }
+    }
+
+    if (isShellCommand && command && decision !== PolicyDecision.DENY) {
+      const restriction = await this.findNormalizedCommandRestriction(
+        command,
+        literalMatch,
+        (rule, form) => {
+          const args = { ...toolCall.args, command: form };
+          return toolCallsToTry.some((tc) =>
+            ruleMatches(
+              form === undefined ? { ...rule, argsPattern: undefined } : rule,
+              { ...tc, args },
+              rule.argsPattern ? stableStringify(args) : undefined,
+              serverName,
+              this.approvalMode,
+              this.nonInteractive,
+              toolAnnotations,
+              subagent,
+            ),
+          );
+        },
+      );
+      if (
+        restriction &&
+        (restriction.decision === PolicyDecision.DENY ||
+          decision === PolicyDecision.ALLOW)
+      ) {
+        debugLogger.debug(
+          `[PolicyEngine.check] Normalized command is restricted to ${restriction.decision}: ${command}`,
+        );
+        decision = restriction.decision;
+        matchedRule = restriction.rule;
       }
     }
 

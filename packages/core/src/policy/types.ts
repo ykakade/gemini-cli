@@ -147,6 +147,14 @@ export interface PolicyRule {
   argsPattern?: SafeRegExp;
 
   /**
+   * The command prefix that `argsPattern` was built from, if any.
+   *
+   * DENY and ASK_USER rules with a command prefix also match other spellings of
+   * the same command, such as `/usr/bin/rm` or `env rm` for the prefix `rm`.
+   */
+  commandPrefix?: string;
+
+  /**
    * Metadata annotations provided by the tool (e.g. readOnlyHint).
    * All keys and values in this record must match the tool's annotations.
    */
