@@ -82,6 +82,7 @@ import {
   startupProfiler,
   SessionStartSource,
   SessionEndReason,
+  type QueueChangeReason,
   generateSummary,
   type ConsentRequestPayload,
   type AgentsDiscoveredPayload,
@@ -1565,6 +1566,45 @@ Logging in with Google... Restarting Gemini CLI to continue.
     [pendingHistoryItems],
   );
 
+  // Messages can be queued before the hook system is loaded. Hold their hook
+  // events until then, so that hooks see every message that enters the queue.
+  const heldQueueEventsRef = useRef<Array<() => void>>([]);
+
+  const fireQueueEvent = useCallback(
+    (fire: () => void) => {
+      if (isConfigInitialized) {
+        fire();
+      } else {
+        heldQueueEventsRef.current.push(fire);
+      }
+    },
+    [isConfigInitialized],
+  );
+
+  // This effect must stay above useMessageQueue, whose own effect can submit the
+  // queue (and so fire QueueChanged) in the same commit.
+  useEffect(() => {
+    if (isConfigInitialized) {
+      heldQueueEventsRef.current.splice(0).forEach((fire) => fire());
+    }
+  }, [isConfigInitialized]);
+
+  const handleMessageQueued = useCallback(
+    (message: string, queue: readonly string[]) =>
+      fireQueueEvent(() => {
+        void config.getHookSystem()?.fireMessageQueuedEvent(message, queue);
+      }),
+    [config, fireQueueEvent],
+  );
+
+  const handleQueueEmptied = useCallback(
+    (reason: QueueChangeReason, removed: readonly string[]) =>
+      fireQueueEvent(() => {
+        void config.getHookSystem()?.fireQueueChangedEvent(reason, removed, []);
+      }),
+    [config, fireQueueEvent],
+  );
+
   const {
     messageQueue,
     addMessage,
@@ -1578,6 +1618,8 @@ Logging in with Google... Restarting Gemini CLI to continue.
     isMcpReady,
     isCompressing,
     shellModeActive,
+    onMessageQueued: handleMessageQueued,
+    onQueueEmptied: handleQueueEmptied,
   });
 
   cancelHandlerRef.current = useCallback(

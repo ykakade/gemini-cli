@@ -3837,6 +3837,20 @@
           "markdownDescription": "Hooks that execute before tool selection. Can filter or prioritize available tools dynamically.\n\n- Category: `Advanced`\n- Requires restart: `no`\n- Default: `[]`",
           "default": [],
           "$ref": "#/$defs/HookDefinitionArray"
+        },
+        "MessageQueued": {
+          "title": "Message Queued Hooks",
+          "description": "Hooks that execute when a message is added to the queue while the agent is busy. Can report pending messages to external tools.",
+          "markdownDescription": "Hooks that execute when a message is added to the queue while the agent is busy. Can report pending messages to external tools.\n\n- Category: `Advanced`\n- Requires restart: `no`\n- Default: `[]`",
+          "default": [],
+          "$ref": "#/$defs/HookDefinitionArray"
+        },
+        "QueueChanged": {
+          "title": "Queue Changed Hooks",
+          "description": "Hooks that execute when messages leave the queue because they were edited, cancelled, or submitted. Can keep external views of the queue in sync.",
+          "markdownDescription": "Hooks that execute when messages leave the queue because they were edited, cancelled, or submitted. Can keep external views of the queue in sync.\n\n- Category: `Advanced`\n- Requires restart: `no`\n- Default: `[]`",
+          "default": [],
+          "$ref": "#/$defs/HookDefinitionArray"
         }
       },
       "additionalProperties": {

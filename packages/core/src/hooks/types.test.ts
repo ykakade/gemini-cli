@@ -57,6 +57,8 @@ describe('Hook Types', () => {
         'BeforeModel',
         'AfterModel',
         'BeforeToolSelection',
+        'MessageQueued',
+        'QueueChanged',
       ];
 
       for (const event of expectedEvents) {

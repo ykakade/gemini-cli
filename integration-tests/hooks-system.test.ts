@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { TestRig, poll, normalizePath, skipFlaky } from './test-helper.js';
 import { join } from 'node:path';
-import { writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { writeFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 
 describe.skipIf(skipFlaky)(
@@ -1758,6 +1758,98 @@ console.log(JSON.stringify({
             'Session starting after clear',
           );
         }
+      });
+    });
+
+    describe('Message Queue Hooks', () => {
+      it('should fire MessageQueued and QueueChanged for a message sent during a turn', async () => {
+        rig.setup('should fire message queue hooks', {
+          fakeResponsesPath: join(
+            import.meta.dirname,
+            'hooks-system.session-clear.responses',
+          ),
+        });
+
+        const logPath = join(rig.testDir!, 'queue-events.jsonl');
+        const releasePath = join(rig.testDir!, 'release-turn');
+        const recordScript = rig.createScript(
+          'record_queue_event.cjs',
+          `const fs = require('node:fs');
+           const input = fs.readFileSync(0, 'utf8');
+           fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(JSON.parse(input)) + '\\n');
+           console.log('{}');`,
+        );
+        // Keeps the first turn running until the test has queued a message.
+        const holdScript = rig.createScript(
+          'hold_turn.cjs',
+          `const fs = require('node:fs');
+           const timer = setInterval(() => {
+             if (fs.existsSync(${JSON.stringify(releasePath)})) {
+               clearInterval(timer);
+               console.log('{}');
+             }
+           }, 50);`,
+        );
+        const hook = (script: string) => [
+          {
+            hooks: [
+              {
+                type: 'command',
+                command: normalizePath(`node "${script}"`),
+                timeout: 30000,
+              },
+            ],
+          },
+        ];
+
+        rig.setup('should fire message queue hooks', {
+          settings: {
+            hooksConfig: { enabled: true },
+            hooks: {
+              BeforeAgent: hook(holdScript),
+              MessageQueued: hook(recordScript),
+              QueueChanged: hook(recordScript),
+            },
+          },
+        });
+
+        const readEvents = (): Array<Record<string, unknown>> =>
+          existsSync(logPath)
+            ? readFileSync(logPath, 'utf8')
+                .split('\n')
+                .filter(Boolean)
+                .map((line) => JSON.parse(line) as Record<string, unknown>)
+            : [];
+
+        const run = await rig.runInteractive();
+        await run.type('Say hello');
+        await run.type('\r');
+        await run.expectText('executing hook', 15000);
+
+        await run.type('Say hello again');
+        await run.type('\r');
+        expect(await poll(() => readEvents().length === 1, 15000, 100)).toBe(
+          true,
+        );
+
+        writeFileSync(releasePath, '');
+        expect(await poll(() => readEvents().length === 2, 15000, 100)).toBe(
+          true,
+        );
+
+        const [queued, changed] = readEvents();
+        expect(queued).toMatchObject({
+          hook_event_name: 'MessageQueued',
+          prompt: 'Say hello again',
+          queued_prompts: ['Say hello again'],
+        });
+        expect(changed).toMatchObject({
+          hook_event_name: 'QueueChanged',
+          session_id: queued['session_id'],
+          reason: 'submit',
+          removed_prompts: ['Say hello again'],
+          queued_prompts: [],
+        });
       });
     });
 

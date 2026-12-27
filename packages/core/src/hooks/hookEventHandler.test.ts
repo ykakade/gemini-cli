@@ -13,6 +13,7 @@ import { HookEventHandler } from './hookEventHandler.js';
 import type { Config } from '../config/config.js';
 import {
   NotificationType,
+  QueueChangeReason,
   SessionStartSource,
   HookEventName,
   HookType,
@@ -713,6 +714,133 @@ describe('HookEventHandler', () => {
       );
 
       expect(result).toBe(mockAggregated);
+    });
+  });
+
+  describe('message queue events', () => {
+    const hookConfig: HookConfig = {
+      type: HookType.Command,
+      command: './queue.sh',
+    };
+    const aggregated = {
+      success: true,
+      allOutputs: [],
+      errors: [],
+      totalDuration: 0,
+    };
+
+    beforeEach(() => {
+      vi.mocked(mockHookPlanner.createExecutionPlan).mockImplementation(
+        (eventName) => ({
+          eventName,
+          hookConfigs: [hookConfig],
+          sequential: false,
+        }),
+      );
+      vi.mocked(mockHookRunner.executeHooksParallel).mockResolvedValue([]);
+      vi.mocked(mockHookAggregator.aggregateResults).mockReturnValue(
+        aggregated,
+      );
+    });
+
+    it('should fire MessageQueued with the new message and the whole queue', async () => {
+      const result = await hookEventHandler.fireMessageQueuedEvent('second', [
+        'first',
+        'second',
+      ]);
+
+      expect(mockHookRunner.executeHooksParallel).toHaveBeenCalledWith(
+        [hookConfig],
+        HookEventName.MessageQueued,
+        expect.objectContaining({
+          session_id: 'test-session',
+          hook_event_name: 'MessageQueued',
+          prompt: 'second',
+          queued_prompts: ['first', 'second'],
+        }),
+        expect.any(Function),
+        expect.any(Function),
+      );
+      expect(result).toBe(aggregated);
+    });
+
+    it.each([
+      [QueueChangeReason.Edit, 'edit'],
+      [QueueChangeReason.Cancel, 'cancel'],
+      [QueueChangeReason.Submit, 'submit'],
+    ])(
+      'should fire QueueChanged and match on the %s reason',
+      async (reason, trigger) => {
+        await hookEventHandler.fireQueueChangedEvent(reason, ['first'], []);
+
+        expect(mockHookPlanner.createExecutionPlan).toHaveBeenCalledWith(
+          HookEventName.QueueChanged,
+          { trigger },
+        );
+        expect(mockHookRunner.executeHooksParallel).toHaveBeenCalledWith(
+          [hookConfig],
+          HookEventName.QueueChanged,
+          expect.objectContaining({
+            hook_event_name: 'QueueChanged',
+            reason: trigger,
+            removed_prompts: ['first'],
+            queued_prompts: [],
+          }),
+          expect.any(Function),
+          expect.any(Function),
+        );
+      },
+    );
+
+    it('should finish the hooks of one queue event before starting the next', async () => {
+      let finishFirst: (results: HookExecutionResult[]) => void = () => {};
+      vi.mocked(mockHookRunner.executeHooksParallel).mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishFirst = resolve;
+        }),
+      );
+
+      const queued = hookEventHandler.fireMessageQueuedEvent('first', [
+        'first',
+      ]);
+      // The session changes while the second event is waiting for its turn.
+      const changed = hookEventHandler.fireQueueChangedEvent(
+        QueueChangeReason.Submit,
+        ['first'],
+        [],
+      );
+      vi.mocked(mockConfig.getSessionId).mockReturnValue('next-session');
+
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(mockHookRunner.executeHooksParallel).toHaveBeenCalledTimes(1);
+
+      finishFirst([]);
+      await Promise.all([queued, changed]);
+
+      const calls = vi.mocked(mockHookRunner.executeHooksParallel).mock.calls;
+      expect(calls.map(([, eventName]) => eventName)).toEqual([
+        HookEventName.MessageQueued,
+        HookEventName.QueueChanged,
+      ]);
+      expect(calls[1][2].session_id).toBe('test-session');
+    });
+
+    it('should keep firing queue events after a hook fails', async () => {
+      vi.mocked(mockHookRunner.executeHooksParallel).mockRejectedValueOnce(
+        new Error('spawn failed'),
+      );
+
+      const failed = await hookEventHandler.fireMessageQueuedEvent('first', [
+        'first',
+      ]);
+      const next = await hookEventHandler.fireQueueChangedEvent(
+        QueueChangeReason.Edit,
+        ['first'],
+        [],
+      );
+
+      expect(failed.success).toBe(false);
+      expect(next).toBe(aggregated);
     });
   });
 

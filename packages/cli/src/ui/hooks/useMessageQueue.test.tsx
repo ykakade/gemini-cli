@@ -10,6 +10,7 @@ import { render } from '../../test-utils/render.js';
 import { waitFor } from '../../test-utils/async.js';
 import { useMessageQueue } from './useMessageQueue.js';
 import { StreamingState } from '../types.js';
+import { QueueChangeReason } from '@google/gemini-cli-core';
 
 describe('useMessageQueue', () => {
   let mockSubmitQuery: ReturnType<typeof vi.fn>;
@@ -31,6 +32,11 @@ describe('useMessageQueue', () => {
     isMcpReady: boolean;
     isCompressing?: boolean;
     shellModeActive?: boolean;
+    onMessageQueued?: (message: string, queue: readonly string[]) => void;
+    onQueueEmptied?: (
+      reason: QueueChangeReason,
+      removed: readonly string[],
+    ) => void;
   }) => {
     let hookResult: ReturnType<typeof useMessageQueue>;
     function TestComponent(props: typeof initialProps) {
@@ -402,6 +408,93 @@ describe('useMessageQueue', () => {
 
       expect(secondPop).toBe('Third\n\nFourth');
       expect(result.current.messageQueue).toEqual([]);
+    });
+  });
+
+  describe('queue callbacks', () => {
+    const renderWithCallbacks = async () => {
+      const onMessageQueued = vi.fn();
+      const onQueueEmptied = vi.fn();
+      const hook = await renderMessageQueueHook({
+        isConfigInitialized: true,
+        streamingState: StreamingState.Responding,
+        submitQuery: mockSubmitQuery,
+        isMcpReady: true,
+        onMessageQueued,
+        onQueueEmptied,
+      });
+      return { ...hook, onMessageQueued, onQueueEmptied };
+    };
+
+    it('should report each added message with the resulting queue', async () => {
+      const { result, onMessageQueued } = await renderWithCallbacks();
+
+      act(() => {
+        result.current.addMessage(' one ');
+        result.current.addMessage('   ');
+        result.current.addMessage('two');
+      });
+
+      expect(onMessageQueued.mock.calls).toEqual([
+        ['one', ['one']],
+        ['two', ['one', 'two']],
+      ]);
+    });
+
+    it('should report an edit when the messages are popped', async () => {
+      const { result, onQueueEmptied } = await renderWithCallbacks();
+
+      act(() => {
+        result.current.addMessage('one');
+        result.current.addMessage('two');
+      });
+      act(() => {
+        result.current.popAllMessages();
+        result.current.popAllMessages();
+      });
+
+      expect(onQueueEmptied.mock.calls).toEqual([
+        [QueueChangeReason.Edit, ['one', 'two']],
+      ]);
+    });
+
+    it('should report a cancel when the queue is cleared', async () => {
+      const { result, onQueueEmptied } = await renderWithCallbacks();
+
+      act(() => {
+        result.current.clearQueue();
+      });
+      expect(onQueueEmptied).not.toHaveBeenCalled();
+
+      act(() => {
+        result.current.addMessage('one');
+      });
+      act(() => {
+        result.current.clearQueue();
+      });
+      expect(onQueueEmptied.mock.calls).toEqual([
+        [QueueChangeReason.Cancel, ['one']],
+      ]);
+    });
+
+    it('should report a submit once, before the messages are submitted', async () => {
+      const { result, rerender, onQueueEmptied } = await renderWithCallbacks();
+
+      act(() => {
+        result.current.addMessage('one');
+        result.current.addMessage('two');
+      });
+      rerender({ streamingState: StreamingState.Idle });
+
+      await waitFor(() => {
+        expect(mockSubmitQuery).toHaveBeenCalledWith('one\n\ntwo');
+      });
+      expect(onQueueEmptied.mock.calls).toEqual([
+        [QueueChangeReason.Submit, ['one', 'two']],
+      ]);
+      expect(onQueueEmptied.mock.invocationCallOrder[0]).toBeLessThan(
+        mockSubmitQuery.mock.invocationCallOrder[0],
+      );
     });
   });
 

@@ -52,6 +52,8 @@ export enum HookEventName {
   BeforeModel = 'BeforeModel',
   AfterModel = 'AfterModel',
   BeforeToolSelection = 'BeforeToolSelection',
+  MessageQueued = 'MessageQueued',
+  QueueChanged = 'QueueChanged',
 }
 
 /**
@@ -664,6 +666,55 @@ export interface PreCompressInput extends HookInput {
  * PreCompress hook output
  */
 export interface PreCompressOutput {
+  suppressOutput?: boolean;
+  systemMessage?: string;
+}
+
+/**
+ * MessageQueued hook input
+ */
+export interface MessageQueuedInput extends HookInput {
+  /** The message that was just added to the queue. */
+  prompt: string;
+  /** Every message in the queue, oldest first, including `prompt`. */
+  queued_prompts: string[];
+}
+
+/**
+ * MessageQueued hook output
+ */
+export interface MessageQueuedOutput {
+  suppressOutput?: boolean;
+  systemMessage?: string;
+}
+
+/**
+ * Reasons why messages left the queue
+ */
+export enum QueueChangeReason {
+  /** The user pulled the queued messages back into the input to edit them. */
+  Edit = 'edit',
+  /** The turn was cancelled and the queued messages went back to the input. */
+  Cancel = 'cancel',
+  /** The queued messages were submitted. */
+  Submit = 'submit',
+}
+
+/**
+ * QueueChanged hook input
+ */
+export interface QueueChangedInput extends HookInput {
+  reason: QueueChangeReason;
+  /** The messages that left the queue, oldest first. */
+  removed_prompts: string[];
+  /** The messages still in the queue, oldest first. */
+  queued_prompts: string[];
+}
+
+/**
+ * QueueChanged hook output
+ */
+export interface QueueChangedOutput {
   suppressOutput?: boolean;
   systemMessage?: string;
 }

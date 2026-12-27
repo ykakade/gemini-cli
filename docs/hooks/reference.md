@@ -303,6 +303,47 @@ state saving.
 - **Advisory Only**: Fired asynchronously. It **cannot** block or modify the
   compression process. Flow-control fields are ignored.
 
+### `MessageQueued`
+
+Fires when you send a message that has to wait, for example because the agent is
+still working. These are the messages listed under "Queued (press ↑ to edit):".
+Used to show pending messages in tools that watch a session from outside the
+terminal.
+
+- **Input Fields**:
+  - `prompt`: (`string`) The message that was added to the queue.
+  - `queued_prompts`: (`string[]`) All messages in the queue, oldest first,
+    including `prompt`.
+- **Relevant Output Fields**:
+  - `systemMessage`: Displayed to the user.
+- **Advisory Only**: Fired asynchronously. It **cannot** block or modify the
+  message. Flow-control fields are ignored.
+
+### `QueueChanged`
+
+Fires when messages leave the queue.
+
+- **Input Fields**:
+  - `reason`: (`"edit" | "cancel" | "submit"`)
+    - `edit`: You pressed ↑ to move the queued messages back into the input.
+    - `cancel`: The turn was cancelled and the queued messages moved back into
+      the input.
+    - `submit`: The queued messages were submitted. Gemini CLI joins them with
+      blank lines and sends them as a single prompt.
+  - `removed_prompts`: (`string[]`) The messages that left the queue, oldest
+    first.
+  - `queued_prompts`: (`string[]`) The messages still in the queue.
+- **Relevant Output Fields**:
+  - `systemMessage`: Displayed to the user.
+- **Advisory Only**: Fired asynchronously. It **cannot** block or modify the
+  change. Flow-control fields are ignored.
+
+<!-- prettier-ignore -->
+> [!NOTE]
+> `MessageQueued` and `QueueChanged` hooks run one event at a time, in the order
+> the queue changed. A slow hook delays later queue events, but never the agent.
+> Other events, such as `BeforeAgent`, can run at the same time.
+
 ---
 
 ## Stable Model API

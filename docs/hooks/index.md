@@ -48,6 +48,8 @@ Hooks are triggered by specific events in Gemini CLI's lifecycle.
 | `AfterTool`           | After a tool executes                          | Block Result / Context | Process results, run tests, hide results     |
 | `PreCompress`         | Before context compression                     | Advisory               | Save state, notify user                      |
 | `Notification`        | When a system notification occurs              | Advisory               | Forward to desktop alerts, logging           |
+| `MessageQueued`       | When a message is queued while agent is busy   | Advisory               | Show pending messages in external tools      |
+| `QueueChanged`        | When queued messages are edited or submitted   | Advisory               | Keep external views of the queue in sync     |
 
 ### Global mechanics
 

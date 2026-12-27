@@ -7,7 +7,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { HookSystem } from './hookSystem.js';
 import { Config } from '../config/config.js';
-import { HookType } from './types.js';
+import { HookEventName, HookType, QueueChangeReason } from './types.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -258,6 +258,54 @@ describe('HookSystem Integration', () => {
       expect(result.success).toBe(true);
       expect(result.allOutputs).toHaveLength(0);
       expect(result.finalOutput).toBeUndefined();
+    });
+  });
+
+  describe('message queue events', () => {
+    it('should only run hooks whose matcher equals the QueueChanged reason', async () => {
+      await hookSystem.initialize();
+      const action = vi.fn().mockResolvedValue(undefined);
+      hookSystem.registerHook(
+        { type: HookType.Runtime, name: 'on-edit', action },
+        HookEventName.QueueChanged,
+        { matcher: 'edit' },
+      );
+
+      await hookSystem.fireQueueChangedEvent(
+        QueueChangeReason.Submit,
+        ['one'],
+        [],
+      );
+      expect(action).not.toHaveBeenCalled();
+
+      await hookSystem.fireQueueChangedEvent(
+        QueueChangeReason.Edit,
+        ['one', 'two'],
+        [],
+      );
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(action.mock.calls[0][0]).toMatchObject({
+        session_id: 'test-session',
+        reason: 'edit',
+        removed_prompts: ['one', 'two'],
+        queued_prompts: [],
+      });
+    });
+
+    it('should pass queued messages to MessageQueued hooks', async () => {
+      await hookSystem.initialize();
+      const action = vi.fn().mockResolvedValue(undefined);
+      hookSystem.registerHook(
+        { type: HookType.Runtime, name: 'on-queue', action },
+        HookEventName.MessageQueued,
+      );
+
+      await hookSystem.fireMessageQueuedEvent('two', ['one', 'two']);
+
+      expect(action.mock.calls[0][0]).toMatchObject({
+        prompt: 'two',
+        queued_prompts: ['one', 'two'],
+      });
     });
   });
 

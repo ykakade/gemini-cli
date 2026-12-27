@@ -39,6 +39,7 @@ const mockCoreEvents = vi.hoisted(() => ({
   off: vi.fn(),
   drainBacklogs: vi.fn(),
   emit: vi.fn(),
+  emitFeedback: vi.fn(),
 }));
 
 // Mock IdeClient
@@ -4315,6 +4316,81 @@ describe('AppContainer State Management', () => {
 
       // Verify it was queued, not submitted as steering hint
       expect(capturedUIState.messageQueue).toContain('follow up message');
+
+      unmount();
+    });
+
+    it('fires hooks when messages are queued and pulled back for editing', async () => {
+      const hookSystem = {
+        fireSessionStartEvent: vi.fn().mockResolvedValue(undefined),
+        fireSessionEndEvent: vi.fn().mockResolvedValue(undefined),
+        fireMessageQueuedEvent: vi.fn().mockResolvedValue(undefined),
+        fireQueueChangedEvent: vi.fn().mockResolvedValue(undefined),
+      };
+      vi.spyOn(mockConfig, 'getHookSystem').mockReturnValue(
+        hookSystem as unknown as ReturnType<Config['getHookSystem']>,
+      );
+      const { unmount } = await act(async () => renderAppContainer());
+
+      await act(async () => capturedUIActions.handleFinalSubmit('first'));
+      await act(async () => capturedUIActions.handleFinalSubmit('second'));
+      expect(hookSystem.fireMessageQueuedEvent.mock.calls).toEqual([
+        ['first', ['first']],
+        ['second', ['first', 'second']],
+      ]);
+
+      act(() => {
+        capturedUIActions.popAllMessages();
+      });
+      expect(hookSystem.fireQueueChangedEvent.mock.calls).toEqual([
+        ['edit', ['first', 'second'], []],
+      ]);
+
+      unmount();
+    });
+
+    it('holds queue hooks until the hook system is loaded', async () => {
+      let finishInitialize: () => void = () => {};
+      vi.spyOn(mockConfig, 'isInitialized').mockReturnValue(false);
+      vi.spyOn(mockConfig, 'initialize').mockReturnValue(
+        new Promise<void>((resolve) => {
+          finishInitialize = resolve;
+        }),
+      );
+      const hookSystem = {
+        fireSessionStartEvent: vi.fn().mockResolvedValue(undefined),
+        fireSessionEndEvent: vi.fn().mockResolvedValue(undefined),
+        fireMessageQueuedEvent: vi.fn().mockResolvedValue(undefined),
+        fireQueueChangedEvent: vi.fn().mockResolvedValue(undefined),
+      };
+      const getHookSystem = vi
+        .spyOn(mockConfig, 'getHookSystem')
+        .mockReturnValue(undefined);
+      // Idle and not compressing, so the queue is submitted once ready.
+      mockedUseGeminiStream.mockReturnValue(DEFAULT_GEMINI_STREAM_MOCK);
+      const { unmount } = await act(async () => renderAppContainer());
+
+      await act(async () => capturedUIActions.handleFinalSubmit('early'));
+      expect(capturedUIState.messageQueue).toEqual(['early']);
+
+      getHookSystem.mockReturnValue(
+        hookSystem as unknown as ReturnType<Config['getHookSystem']>,
+      );
+      await act(async () => finishInitialize());
+
+      await waitFor(() =>
+        expect(hookSystem.fireQueueChangedEvent.mock.calls).toEqual([
+          ['submit', ['early'], []],
+        ]),
+      );
+      expect(hookSystem.fireMessageQueuedEvent.mock.calls).toEqual([
+        ['early', ['early']],
+      ]);
+      expect(
+        hookSystem.fireMessageQueuedEvent.mock.invocationCallOrder[0],
+      ).toBeLessThan(
+        hookSystem.fireQueueChangedEvent.mock.invocationCallOrder[0],
+      );
 
       unmount();
     });

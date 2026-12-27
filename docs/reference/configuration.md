@@ -2379,8 +2379,21 @@ their corresponding top-level category object in your `settings.json` file.
   - **Default:** `[]`
 
 - **`hooks.BeforeToolSelection`** (array):
+
   - **Description:** Hooks that execute before tool selection. Can filter or
     prioritize available tools dynamically.
+  - **Default:** `[]`
+
+- **`hooks.MessageQueued`** (array):
+
+  - **Description:** Hooks that execute when a message is added to the queue
+    while the agent is busy. Can report pending messages to external tools.
+  - **Default:** `[]`
+
+- **`hooks.QueueChanged`** (array):
+  - **Description:** Hooks that execute when messages leave the queue because
+    they were edited, cancelled, or submitted. Can keep external views of the
+    queue in sync.
   - **Default:** `[]`
 
 #### `contextManagement`

@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { QueueChangeReason } from '@google/gemini-cli-core';
 import { StreamingState } from '../types.js';
 
 export interface UseMessageQueueOptions {
@@ -14,6 +15,13 @@ export interface UseMessageQueueOptions {
   isMcpReady: boolean;
   isCompressing?: boolean;
   shellModeActive?: boolean;
+  /** Called after a message is added, with the resulting queue. */
+  onMessageQueued?: (message: string, queue: readonly string[]) => void;
+  /** Called after the queue is emptied, with the messages that left it. */
+  onQueueEmptied?: (
+    reason: QueueChangeReason,
+    removed: readonly string[],
+  ) => void;
 }
 
 export interface UseMessageQueueReturn {
@@ -36,21 +44,49 @@ export function useMessageQueue({
   isMcpReady,
   isCompressing = false,
   shellModeActive = false,
+  onMessageQueued,
+  onQueueEmptied,
 }: UseMessageQueueOptions): UseMessageQueueReturn {
   const [messageQueue, setMessageQueue] = useState<string[]>([]);
+  // Always holds the latest queue, so that several changes between two renders
+  // build on each other and are reported with the right contents.
+  const queueRef = useRef<string[]>([]);
+
+  const updateQueue = useCallback((queue: string[]) => {
+    queueRef.current = queue;
+    setMessageQueue(queue);
+  }, []);
 
   // Add a message to the queue
-  const addMessage = useCallback((message: string) => {
-    const trimmedMessage = message.trim();
-    if (trimmedMessage.length > 0) {
-      setMessageQueue((prev) => [...prev, trimmedMessage]);
-    }
-  }, []);
+  const addMessage = useCallback(
+    (message: string) => {
+      const trimmedMessage = message.trim();
+      if (trimmedMessage.length > 0) {
+        const queue = [...queueRef.current, trimmedMessage];
+        updateQueue(queue);
+        onMessageQueued?.(trimmedMessage, queue);
+      }
+    },
+    [updateQueue, onMessageQueued],
+  );
+
+  // Empty the queue and return the messages that were in it
+  const takeAllMessages = useCallback(
+    (reason: QueueChangeReason): string[] => {
+      const removed = queueRef.current;
+      if (removed.length > 0) {
+        updateQueue([]);
+        onQueueEmptied?.(reason, removed);
+      }
+      return removed;
+    },
+    [updateQueue, onQueueEmptied],
+  );
 
   // Clear the entire queue
   const clearQueue = useCallback(() => {
-    setMessageQueue([]);
-  }, []);
+    takeAllMessages(QueueChangeReason.Cancel);
+  }, [takeAllMessages]);
 
   // Get all queued messages as a single text string
   const getQueuedMessagesText = useCallback(() => {
@@ -60,13 +96,9 @@ export function useMessageQueue({
 
   // Pop all messages from the queue and return them as a single string
   const popAllMessages = useCallback(() => {
-    if (messageQueue.length === 0) {
-      return undefined;
-    }
-    const allMessages = messageQueue.join('\n\n');
-    setMessageQueue([]);
-    return allMessages;
-  }, [messageQueue]);
+    const messages = takeAllMessages(QueueChangeReason.Edit);
+    return messages.length > 0 ? messages.join('\n\n') : undefined;
+  }, [takeAllMessages]);
 
   // Process queued messages when streaming becomes idle
   useEffect(() => {
@@ -78,17 +110,19 @@ export function useMessageQueue({
       isMcpReady &&
       messageQueue.length > 0
     ) {
-      // Combine all messages with double newlines for clarity
-      const combinedMessage = messageQueue.join('\n\n');
       // Clear the queue and submit
-      setMessageQueue([]);
-      submitQuery(combinedMessage);
+      const messages = takeAllMessages(QueueChangeReason.Submit);
+      if (messages.length > 0) {
+        // Combine all messages with double newlines for clarity
+        submitQuery(messages.join('\n\n'));
+      }
     }
   }, [
     isConfigInitialized,
     streamingState,
     isMcpReady,
     messageQueue,
+    takeAllMessages,
     submitQuery,
     isCompressing,
     shellModeActive,

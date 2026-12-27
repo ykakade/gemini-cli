@@ -16,6 +16,7 @@ import {
   type SessionStartSource,
   type SessionEndReason,
   type PreCompressTrigger,
+  type QueueChangeReason,
   type DefaultHookOutput,
   type BeforeModelHookOutput,
   type AfterModelHookOutput,
@@ -236,6 +237,25 @@ export class HookSystem {
     trigger: PreCompressTrigger,
   ): Promise<AggregatedHookResult | undefined> {
     return this.hookEventHandler.firePreCompressEvent(trigger);
+  }
+
+  async fireMessageQueuedEvent(
+    prompt: string,
+    queuedPrompts: readonly string[],
+  ): Promise<AggregatedHookResult | undefined> {
+    return this.hookEventHandler.fireMessageQueuedEvent(prompt, queuedPrompts);
+  }
+
+  async fireQueueChangedEvent(
+    reason: QueueChangeReason,
+    removedPrompts: readonly string[],
+    queuedPrompts: readonly string[],
+  ): Promise<AggregatedHookResult | undefined> {
+    return this.hookEventHandler.fireQueueChangedEvent(
+      reason,
+      removedPrompts,
+      queuedPrompts,
+    );
   }
 
   async fireBeforeAgentEvent(

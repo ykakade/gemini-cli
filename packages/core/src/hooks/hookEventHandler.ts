@@ -23,10 +23,13 @@ import {
   type BeforeModelInput,
   type AfterModelInput,
   type BeforeToolSelectionInput,
+  type MessageQueuedInput,
+  type QueueChangedInput,
   type NotificationType,
   type SessionStartSource,
   type SessionEndReason,
   type PreCompressTrigger,
+  type QueueChangeReason,
   type HookExecutionResult,
   type McpToolContext,
 } from './types.js';
@@ -56,6 +59,11 @@ export class HookEventHandler {
    * failures are only reported once per logical model interaction.
    */
   private readonly reportedFailures = new WeakMap<object, Set<string>>();
+
+  /**
+   * Tail of the message queue event chain. See `executeQueueHooks`.
+   */
+  private pendingQueueHooks: Promise<unknown> = Promise.resolve();
 
   constructor(
     context: AgentLoopContext,
@@ -215,6 +223,42 @@ export class HookEventHandler {
   }
 
   /**
+   * Fire a MessageQueued event
+   */
+  async fireMessageQueuedEvent(
+    prompt: string,
+    queuedPrompts: readonly string[],
+  ): Promise<AggregatedHookResult> {
+    const input: MessageQueuedInput = {
+      ...this.createBaseInput(HookEventName.MessageQueued),
+      prompt,
+      queued_prompts: [...queuedPrompts],
+    };
+
+    return this.executeQueueHooks(HookEventName.MessageQueued, input);
+  }
+
+  /**
+   * Fire a QueueChanged event
+   */
+  async fireQueueChangedEvent(
+    reason: QueueChangeReason,
+    removedPrompts: readonly string[],
+    queuedPrompts: readonly string[],
+  ): Promise<AggregatedHookResult> {
+    const input: QueueChangedInput = {
+      ...this.createBaseInput(HookEventName.QueueChanged),
+      reason,
+      removed_prompts: [...removedPrompts],
+      queued_prompts: [...queuedPrompts],
+    };
+
+    return this.executeQueueHooks(HookEventName.QueueChanged, input, {
+      trigger: reason,
+    });
+  }
+
+  /**
    * Fire a BeforeModel event
    * Called by handleHookExecutionRequest - executes hooks directly
    */
@@ -274,6 +318,24 @@ export class HookEventHandler {
       undefined,
       llmRequest,
     );
+  }
+
+  /**
+   * Execute hooks for a message queue event once the hooks of all earlier queue
+   * events have finished. The UI doesn't wait for these hooks, so without this a
+   * hook could see a message leave the queue before it sees it being added.
+   */
+  private executeQueueHooks(
+    eventName: HookEventName,
+    input: HookInput,
+    context?: HookEventContext,
+  ): Promise<AggregatedHookResult> {
+    // executeHooks never rejects, so one failure can't break the chain.
+    const result = this.pendingQueueHooks.then(() =>
+      this.executeHooks(eventName, input, context),
+    );
+    this.pendingQueueHooks = result;
+    return result;
   }
 
   /**
