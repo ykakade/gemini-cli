@@ -20,6 +20,7 @@ import {
   type ToolRegistry,
   loadSkillsFromDir,
   ActivateSkillTool,
+  convertSessionToClientHistory,
   type ResumedSessionData,
   PolicyDecision,
 } from '@google/gemini-cli-core';
@@ -168,18 +169,8 @@ export class GeminiCliSession {
     this.client = loopContext2.geminiClient;
 
     if (this.resumedData) {
-      const history: Content[] = this.resumedData.conversation.messages.map(
-        (m) => {
-          const role = m.type === 'gemini' ? 'model' : 'user';
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          let parts: any[] = [];
-          if (Array.isArray(m.content)) {
-            parts = m.content;
-          } else if (m.content) {
-            parts = [{ text: String(m.content) }];
-          }
-          return { role, parts };
-        },
+      const history = convertSessionToClientHistory(
+        this.resumedData.conversation.messages,
       );
       await this.client.resumeChat(history, this.resumedData);
     }
