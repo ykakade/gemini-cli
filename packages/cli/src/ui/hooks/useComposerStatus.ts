@@ -7,6 +7,7 @@
 import { useMemo } from 'react';
 import { useUIState } from '../contexts/UIStateContext.js';
 import { useQuotaState } from '../contexts/QuotaContext.js';
+import { useConfig } from '../contexts/ConfigContext.js';
 import { useSettings } from '../contexts/SettingsContext.js';
 import { CoreToolCallStatus, ApprovalMode } from '@google/gemini-cli-core';
 import { type HistoryItemToolGroup, StreamingState } from '../types.js';
@@ -20,6 +21,7 @@ import { theme } from '../semantic-colors.js';
 export const useComposerStatus = () => {
   const uiState = useUIState();
   const quotaState = useQuotaState();
+  const config = useConfig();
   const settings = useSettings();
 
   const hasPendingToolConfirmation = useMemo(
@@ -85,6 +87,7 @@ export const useComposerStatus = () => {
   const showMinimalContext = isContextUsageHigh(
     uiState.sessionStats.lastPromptTokenCount,
     uiState.currentModel,
+    config,
     settings.merged.model?.compressionThreshold,
   );
 

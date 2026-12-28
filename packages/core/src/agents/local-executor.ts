@@ -82,7 +82,6 @@ import {
 import { getErrorMessage, isAbortError } from '../utils/errors.js';
 import { formatSubagentErrorSummary, templateString } from './utils.js';
 import { DEFAULT_GEMINI_MODEL, isAutoModel } from '../config/models.js';
-import { tokenLimit } from '../core/tokenLimits.js';
 import { estimateTokenCountSync } from '../utils/tokenCalculation.js';
 import type { RoutingContext } from '../routing/routingStrategy.js';
 import { LRUCache } from 'mnemonist';
@@ -1043,6 +1042,32 @@ export class LocalAgentExecutor<TOutput extends z.ZodTypeAny> {
     }
   }
 
+  /**
+   * Returns the context window of the model this agent runs on, honoring
+   * settings scoped to the agent.
+   */
+  private getContextWindowTokens(): number {
+    const { config } = this.context;
+    const overrideScope = this.definition.name;
+    const configuredWindow = (model: string) =>
+      config.modelConfigService.getContextWindowTokens({
+        model,
+        overrideScope,
+      });
+
+    const agentWindow = configuredWindow(getModelConfigAlias(this.definition));
+    if (agentWindow !== undefined) {
+      return agentWindow;
+    }
+    // The agent's own model can be `auto` or `inherit`, so prefer the concrete
+    // model once a request has been made.
+    const model =
+      this.lastResolvedModel ??
+      this.definition.modelConfig.model ??
+      DEFAULT_GEMINI_MODEL;
+    return configuredWindow(model) ?? config.getContextWindowTokens(model);
+  }
+
   private async tryCompressChat(
     chat: GeminiChat,
     prompt_id: string,
@@ -1052,7 +1077,7 @@ export class LocalAgentExecutor<TOutput extends z.ZodTypeAny> {
     const threshold =
       (await this.context.config.getCompressionThreshold()) ??
       DEFAULT_COMPRESSION_TOKEN_THRESHOLD;
-    const modelLimit = tokenLimit(model);
+    const modelLimit = this.getContextWindowTokens();
 
     const lastPromptTokenCount = chat.getLastPromptTokenCount();
     const currentHistory = chat.getHistory(false);
@@ -1092,6 +1117,7 @@ export class LocalAgentExecutor<TOutput extends z.ZodTypeAny> {
       this.context.config,
       this.hasFailedCompressionAttempt,
       abortSignal,
+      modelLimit,
     );
 
     if (

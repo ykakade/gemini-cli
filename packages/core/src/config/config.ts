@@ -485,6 +485,7 @@ export {
 };
 
 export const DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD = 40_000;
+const MIN_TRUNCATE_TOOL_OUTPUT_THRESHOLD = 1_000;
 
 export class MCPServerConfig {
   constructor(
@@ -3013,6 +3014,48 @@ export class Config implements McpContext, AgentLoopContext {
     return this.modelConfigService;
   }
 
+  /**
+   * Returns the input context window of a chat model, in tokens: the
+   * `contextWindowTokens` configured in `modelConfigs` if there is one, and the
+   * built-in limit for the model otherwise.
+   */
+  getContextWindowTokens(model: string): number {
+    const configuredWindow = (name: string) =>
+      this.modelConfigService.getContextWindowTokens({
+        model: name,
+        isChatModel: true,
+      });
+
+    const sessionModel = this.model;
+    let configured: number | undefined;
+    if (model === sessionModel) {
+      // The session model can be `auto`, so also check the model in use.
+      configured =
+        configuredWindow(model) ?? configuredWindow(this.getActiveModel());
+    } else {
+      // Once a turn starts, a session alias is replaced by the model it
+      // resolves to. Settings on the alias still apply to that model.
+      configured =
+        (this.isAliasOf(sessionModel, model)
+          ? configuredWindow(sessionModel)
+          : undefined) ?? configuredWindow(model);
+    }
+    return configured ?? tokenLimit(model);
+  }
+
+  private isAliasOf(alias: string, model: string): boolean {
+    try {
+      return (
+        this.modelConfigService.getResolvedConfig({
+          model: alias,
+          isChatModel: true,
+        }).model === model
+      );
+    } catch {
+      return false;
+    }
+  }
+
   getModelAvailabilityService(): ModelAvailabilityService {
     return this.modelAvailabilityService;
   }
@@ -3896,10 +3939,19 @@ export class Config implements McpContext, AgentLoopContext {
   }
 
   getTruncateToolOutputThreshold(): number {
-    return Math.min(
-      // Estimate remaining context window in characters (1 token ~= 4 chars).
+    if (this.truncateToolOutputThreshold <= 0) {
+      // Truncation is disabled.
+      return this.truncateToolOutputThreshold;
+    }
+    // Estimate remaining context window in characters (1 token ~= 4 chars).
+    const remainingChars =
       4 *
-        (tokenLimit(this.model) - uiTelemetryService.getLastPromptTokenCount()),
+      (this.getContextWindowTokens(this.model) -
+        uiTelemetryService.getLastPromptTokenCount());
+    return Math.min(
+      // Callers treat values <= 0 as "do not truncate", which must not happen
+      // when the context window is already full.
+      Math.max(remainingChars, MIN_TRUNCATE_TOOL_OUTPUT_THRESHOLD),
       this.truncateToolOutputThreshold,
     );
   }

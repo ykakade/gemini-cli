@@ -194,6 +194,7 @@ describe('ChatCompressionService', () => {
         return this;
       },
       getCompressionThreshold: vi.fn(),
+      getContextWindowTokens: vi.fn((model: string) => tokenLimit(model)),
       getBaseLlmClient: vi.fn().mockReturnValue({
         generateContent: mockGenerateContent,
       }),
@@ -278,6 +279,54 @@ describe('ChatCompressionService', () => {
       mockConfig,
       false,
     );
+    expect(result.info.compressionStatus).toBe(CompressionStatus.NOOP);
+    expect(result.newHistory).toBeNull();
+  });
+
+  it('should use the configured context window of the model for the threshold', async () => {
+    vi.mocked(mockChat.getHistory).mockReturnValue([
+      { role: 'user', parts: [{ text: 'msg1' }] },
+      { role: 'model', parts: [{ text: 'msg2' }] },
+      { role: 'user', parts: [{ text: 'msg3' }] },
+      { role: 'model', parts: [{ text: 'msg4' }] },
+    ]);
+    // Far below the built-in limit of 1M, but over 50% of a 1000 token window.
+    vi.mocked(mockChat.getLastPromptTokenCount).mockReturnValue(600);
+    vi.mocked(mockConfig.getContextWindowTokens).mockReturnValue(1000);
+
+    const result = await service.compress(
+      mockChat,
+      mockPromptId,
+      false,
+      'my-gateway-model',
+      mockConfig,
+      false,
+    );
+
+    expect(mockConfig.getContextWindowTokens).toHaveBeenCalledWith(
+      'my-gateway-model',
+    );
+    expect(result.info.compressionStatus).not.toBe(CompressionStatus.NOOP);
+  });
+
+  it('should prefer an explicit context window over the one of the model', async () => {
+    vi.mocked(mockChat.getHistory).mockReturnValue([
+      { role: 'user', parts: [{ text: 'hi' }] },
+    ]);
+    vi.mocked(mockChat.getLastPromptTokenCount).mockReturnValue(600);
+    vi.mocked(mockConfig.getContextWindowTokens).mockReturnValue(1000);
+
+    const result = await service.compress(
+      mockChat,
+      mockPromptId,
+      false,
+      mockModel,
+      mockConfig,
+      false,
+      undefined,
+      10_000,
+    );
+
     expect(result.info.compressionStatus).toBe(CompressionStatus.NOOP);
     expect(result.newHistory).toBeNull();
   });

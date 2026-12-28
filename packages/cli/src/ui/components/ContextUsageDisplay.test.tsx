@@ -4,17 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createMockConfig } from '../../test-utils/mockConfig.js';
 import { renderWithProviders } from '../../test-utils/render.js';
 import { ContextUsageDisplay } from './ContextUsageDisplay.js';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 
-vi.mock('@google/gemini-cli-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@google/gemini-cli-core')>();
-  return {
-    ...actual,
-    tokenLimit: () => 10000,
-  };
+const config = createMockConfig({
+  getContextWindowTokens: () => 10000,
 });
 
 describe('ContextUsageDisplay', () => {
@@ -25,6 +21,7 @@ describe('ContextUsageDisplay', () => {
         model="gemini-pro"
         terminalWidth={120}
       />,
+      { config },
     );
     const output = lastFrame();
     expect(output).toContain('50% used');
@@ -38,6 +35,7 @@ describe('ContextUsageDisplay', () => {
         model="gemini-pro"
         terminalWidth={120}
       />,
+      { config },
     );
     const output = lastFrame();
     expect(output).toContain('0% used');
@@ -51,7 +49,7 @@ describe('ContextUsageDisplay', () => {
         model="gemini-pro"
         terminalWidth={80}
       />,
-      { width: 80 },
+      { width: 80, config },
     );
     const output = lastFrame();
     expect(output).toContain('20%');
@@ -66,6 +64,7 @@ describe('ContextUsageDisplay', () => {
         model="gemini-pro"
         terminalWidth={120}
       />,
+      { config },
     );
     const output = lastFrame();
     expect(output).toContain('80% used');
@@ -79,6 +78,7 @@ describe('ContextUsageDisplay', () => {
         model="gemini-pro"
         terminalWidth={120}
       />,
+      { config },
     );
     const output = lastFrame();
     expect(output).toContain('100% used');

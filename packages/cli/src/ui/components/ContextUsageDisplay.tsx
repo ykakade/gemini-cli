@@ -7,6 +7,7 @@
 import { Text } from 'ink';
 import { theme } from '../semantic-colors.js';
 import { getContextUsagePercentage } from '../utils/contextUsage.js';
+import { useConfig } from '../contexts/ConfigContext.js';
 import { useSettings } from '../contexts/SettingsContext.js';
 import {
   MIN_TERMINAL_WIDTH_FOR_FULL_LABEL,
@@ -22,8 +23,9 @@ export const ContextUsageDisplay = ({
   model: string | undefined;
   terminalWidth: number;
 }) => {
+  const config = useConfig();
   const settings = useSettings();
-  const percentage = getContextUsagePercentage(promptTokenCount, model);
+  const percentage = getContextUsagePercentage(promptTokenCount, model, config);
   const percentageUsed = (percentage * 100).toFixed(0);
 
   const threshold =

@@ -134,6 +134,16 @@ Defines the actual parameters for the model.
 | :---------------------- | :------- | :------------------------------------------------------------------------ |
 | `model`                 | `string` | The identifier of the model to be called (for example, `gemini-2.5-pro`). |
 | `generateContentConfig` | `object` | The configuration object passed to the `@google/genai` SDK.               |
+| `contextWindowTokens`   | `number` | The input context window of the model, in tokens. Not sent to the API.    |
+
+Set `contextWindowTokens` when the model's real context window differs from the
+limit built into Gemini CLI, for example for a model served by a custom gateway.
+The value is used for chat compression, overflow checks, tool output truncation,
+and the context usage display. It must be a positive integer. If it is missing
+or invalid, the built-in limit applies.
+
+An inherited `contextWindowTokens` is dropped when an alias or override switches
+to a different `model`, because the value describes the original model.
 
 ### `GenerateContentConfig` (Common Parameters)
 
@@ -186,6 +196,22 @@ global default, for example for the `codebaseInvestigator`.
           "thinkingConfig": { "thinkingBudget": 4096 }
         }
       }
+    }
+  ]
+}
+```
+
+### Setting the Context Window of a Custom Model
+
+Gemini CLI assumes a window of 1,048,576 tokens for models it does not know. Use
+an override to declare the actual window of a model served by a custom gateway.
+
+```json
+"modelConfigs": {
+  "customOverrides": [
+    {
+      "match": { "model": "my-gateway-model" },
+      "modelConfig": { "contextWindowTokens": 131072 }
     }
   ]
 }

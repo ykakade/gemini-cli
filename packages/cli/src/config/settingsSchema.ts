@@ -1177,6 +1177,7 @@ const SETTINGS_SCHEMA = {
         description:
           'Named presets for model configs. Can be used in place of a model name and can inherit from other aliases using an `extends` property.',
         showInDialog: false,
+        additionalProperties: { type: 'object', ref: 'ModelConfigAlias' },
       },
       customAliases: {
         type: 'object',
@@ -1187,6 +1188,7 @@ const SETTINGS_SCHEMA = {
         description:
           'Custom named presets for model configs. These are merged with (and override) the built-in aliases.',
         showInDialog: false,
+        additionalProperties: { type: 'object', ref: 'ModelConfigAlias' },
       },
       customOverrides: {
         type: 'array',
@@ -1197,6 +1199,7 @@ const SETTINGS_SCHEMA = {
         description:
           'Custom model config overrides. These are merged with (and added to) the built-in overrides.',
         showInDialog: false,
+        items: { type: 'object', ref: 'ModelConfigOverride' },
       },
       overrides: {
         type: 'array',
@@ -1207,6 +1210,7 @@ const SETTINGS_SCHEMA = {
         description:
           'Apply specific configuration overrides based on matches, with a primary key of model (or alias). The most specific match will be used.',
         showInDialog: false,
+        items: { type: 'object', ref: 'ModelConfigOverride' },
       },
       modelDefinitions: {
         type: 'object',
@@ -3049,6 +3053,20 @@ export type SettingsSchemaType = typeof SETTINGS_SCHEMA;
 
 export type SettingsJsonSchemaDefinition = Record<string, unknown>;
 
+const MODEL_CONFIG_JSON_SCHEMA: SettingsJsonSchemaDefinition = {
+  type: 'object',
+  description: 'Model configuration.',
+  additionalProperties: true,
+  properties: {
+    contextWindowTokens: {
+      type: 'integer',
+      minimum: 1,
+      description:
+        'The input context window of the model, in tokens. Overrides the built-in limit used for compression, overflow checks, and usage display.',
+    },
+  },
+};
+
 export const SETTINGS_SCHEMA_DEFINITIONS: Record<
   string,
   SettingsJsonSchemaDefinition
@@ -3327,10 +3345,7 @@ export const SETTINGS_SCHEMA_DEFINITIONS: Record<
     description: 'Override settings for a specific agent.',
     additionalProperties: false,
     properties: {
-      modelConfig: {
-        type: 'object',
-        additionalProperties: true,
-      },
+      modelConfig: MODEL_CONFIG_JSON_SCHEMA,
       runConfig: {
         type: 'object',
         description: 'Run configuration for an agent.',
@@ -3534,6 +3549,23 @@ export const SETTINGS_SCHEMA_DEFINITIONS: Record<
           },
         },
       },
+    },
+  },
+  ModelConfigAlias: {
+    type: 'object',
+    description: 'Named model configuration preset.',
+    additionalProperties: true,
+    properties: {
+      modelConfig: MODEL_CONFIG_JSON_SCHEMA,
+    },
+  },
+  ModelConfigOverride: {
+    type: 'object',
+    description:
+      'Model configuration applied to requests that match the given criteria.',
+    additionalProperties: true,
+    properties: {
+      modelConfig: MODEL_CONFIG_JSON_SCHEMA,
     },
   },
   ModelDefinition: {

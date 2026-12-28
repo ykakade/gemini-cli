@@ -45,7 +45,6 @@ import {
   ToolErrorType,
   ToolConfirmationOutcome,
   MessageBusType,
-  tokenLimit,
   debugLogger,
   coreEvents,
   CoreEvent,
@@ -183,7 +182,6 @@ vi.mock('@google/gemini-cli-core', async (importOriginal) => {
     UserPromptEvent: MockedUserPromptEvent,
     ValidationRequiredError: MockValidationRequiredError,
     parseAndFormatApiError: mockParseAndFormatApiError,
-    tokenLimit: vi.fn().mockReturnValue(100), // Mock tokenLimit
     recordToolCallInteractions: vi.fn().mockResolvedValue(undefined),
     getCodeAssistServer: vi.fn().mockReturnValue(undefined),
     runInDevTraceSpan: mockRunInDevTraceSpan,
@@ -372,6 +370,7 @@ describe('useGeminiStream', () => {
     isInteractive: () => false,
     getExperiments: () => {},
     getMaxSessionTurns: vi.fn(() => 100),
+    getContextWindowTokens: vi.fn(() => 100),
     getGlobalMemory: vi.fn(() => ''),
     getUserMemory: vi.fn(() => ''),
     getMessageBus: vi.fn(() => mockMessageBus),
@@ -3686,7 +3685,7 @@ describe('useGeminiStream', () => {
 
     describe('ContextWindowWillOverflow event', () => {
       beforeEach(() => {
-        vi.mocked(tokenLimit).mockReturnValue(100);
+        vi.mocked(mockConfig.getContextWindowTokens).mockReturnValue(100);
       });
 
       it.each([
@@ -3784,7 +3783,7 @@ describe('useGeminiStream', () => {
     });
 
     it('should add informational messages when ChatCompressed event is received', async () => {
-      vi.mocked(tokenLimit).mockReturnValue(10000);
+      vi.mocked(mockConfig.getContextWindowTokens).mockReturnValue(10000);
       // Setup mock to return a stream with ChatCompressed event
       mockSendMessageStream.mockReturnValue(
         (async function* () {

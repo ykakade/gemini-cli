@@ -1820,6 +1820,99 @@ describe('Server Config (config.ts)', () => {
     });
   });
 
+  describe('getContextWindowTokens', () => {
+    const createConfig = (
+      model: string,
+      modelConfigServiceConfig: ModelConfigServiceConfig,
+    ) => new Config({ ...baseParams, model, modelConfigServiceConfig });
+    const windowFor = (model: string, contextWindowTokens: number) => ({
+      match: { model },
+      modelConfig: { contextWindowTokens },
+    });
+
+    beforeEach(() => {
+      vi.mocked(tokenLimit).mockReturnValue(1_048_576);
+    });
+
+    it('should fall back to the built-in limit', () => {
+      const config = createConfig('my-model', {});
+      expect(config.getContextWindowTokens('my-model')).toBe(1_048_576);
+      expect(tokenLimit).toHaveBeenCalledWith('my-model');
+    });
+
+    it.each([32_000, 1_234_567])(
+      'should return a configured window of %i tokens',
+      (contextWindowTokens) => {
+        const config = createConfig('my-model', {
+          customOverrides: [windowFor('my-model', contextWindowTokens)],
+        });
+        expect(config.getContextWindowTokens('my-model')).toBe(
+          contextWindowTokens,
+        );
+        expect(config.getContextWindowTokens('other-model')).toBe(1_048_576);
+      },
+    );
+
+    it('should keep the window of a session alias once it is resolved', () => {
+      const config = createConfig('my-alias', {
+        customAliases: {
+          'my-alias': {
+            modelConfig: { model: 'my-model', contextWindowTokens: 32_000 },
+          },
+        },
+      });
+      expect(config.getContextWindowTokens('my-alias')).toBe(32_000);
+
+      // Later turns of the same prompt use the concrete model name.
+      config.setActiveModel('my-model');
+      expect(config.getContextWindowTokens('my-model')).toBe(32_000);
+      expect(config.getContextWindowTokens('other-model')).toBe(1_048_576);
+    });
+
+    it('should use the window of the model in use for an auto session', () => {
+      const config = createConfig('auto', {
+        customOverrides: [windowFor('gemini-2.5-flash', 200_000)],
+      });
+      expect(config.getContextWindowTokens('auto')).toBe(1_048_576);
+
+      config.setActiveModel('gemini-2.5-flash');
+      expect(config.getContextWindowTokens('auto')).toBe(200_000);
+    });
+
+    it('should limit the tool output threshold to the configured window', () => {
+      const config = createConfig('my-model', {
+        customOverrides: [windowFor('my-model', 8_000)],
+      });
+      vi.mocked(uiTelemetryService.getLastPromptTokenCount).mockReturnValue(
+        2_000,
+      );
+      // 4 * (8000 - 2000)
+      expect(config.getTruncateToolOutputThreshold()).toBe(24_000);
+    });
+
+    it('should keep truncating tool output when the window is full', () => {
+      const params = {
+        ...baseParams,
+        model: 'my-model',
+        modelConfigServiceConfig: {
+          customOverrides: [windowFor('my-model', 8_000)],
+        },
+      };
+      vi.mocked(uiTelemetryService.getLastPromptTokenCount).mockReturnValue(
+        9_000,
+      );
+
+      // A value <= 0 would disable truncation.
+      expect(new Config(params).getTruncateToolOutputThreshold()).toBe(1_000);
+      expect(
+        new Config({
+          ...params,
+          truncateToolOutputThreshold: 0,
+        }).getTruncateToolOutputThreshold(),
+      ).toBe(0);
+    });
+  });
+
   describe('Proxy Configuration Error Handling', () => {
     beforeEach(() => {
       vi.clearAllMocks();

@@ -45,6 +45,12 @@ export interface ModelConfigKey {
 export interface ModelConfig {
   model?: string;
   generateContentConfig?: GenerateContentConfig;
+  /**
+   * The input context window of the model, in tokens. Used for context
+   * budgeting (compression, overflow checks, usage display) and never sent to
+   * the API. Must be a positive integer; any other value is ignored.
+   */
+  contextWindowTokens?: number;
 }
 
 export interface ModelConfigOverride {
@@ -142,6 +148,11 @@ export type ResolvedModelConfig = _ResolvedModelConfig & {
 export interface _ResolvedModelConfig {
   model: string; // The actual, resolved model name
   generateContentConfig: GenerateContentConfig;
+  contextWindowTokens?: number;
+}
+
+function isValidContextWindow(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
 export class ModelConfigService {
@@ -396,6 +407,7 @@ export class ModelConfigService {
   private internalGetResolvedConfig(context: ModelConfigKey): {
     model: string | undefined;
     generateContentConfig: GenerateContentConfig;
+    contextWindowTokens?: number;
   } {
     const {
       aliases = {},
@@ -409,11 +421,8 @@ export class ModelConfigService {
       ...this.runtimeAliases,
     };
 
-    const { aliasChain, baseModel, resolvedConfig } = this.resolveAliasChain(
-      context.model,
-      allAliases,
-      context.isChatModel,
-    );
+    const { aliasChain, baseModel, resolvedConfig, contextWindowTokens } =
+      this.resolveAliasChain(context.model, allAliases, context.isChatModel);
 
     const modelToLevel = this.buildModelLevelMap(aliasChain, baseModel);
     const allOverrides = [
@@ -432,6 +441,7 @@ export class ModelConfigService {
     let currentConfig: ModelConfig = {
       model: baseModel,
       generateContentConfig: resolvedConfig,
+      contextWindowTokens,
     };
 
     for (const match of matches) {
@@ -444,6 +454,9 @@ export class ModelConfigService {
     return {
       model: currentConfig.model,
       generateContentConfig: currentConfig.generateContentConfig ?? {},
+      ...(currentConfig.contextWindowTokens !== undefined && {
+        contextWindowTokens: currentConfig.contextWindowTokens,
+      }),
     };
   }
 
@@ -455,6 +468,7 @@ export class ModelConfigService {
     aliasChain: string[];
     baseModel: string | undefined;
     resolvedConfig: GenerateContentConfig;
+    contextWindowTokens?: number;
   } {
     const aliasChain: string[] = [];
 
@@ -495,6 +509,7 @@ export class ModelConfigService {
         aliasChain: reversedChain,
         baseModel: resolvedConfig.model,
         resolvedConfig: resolvedConfig.generateContentConfig ?? {},
+        contextWindowTokens: resolvedConfig.contextWindowTokens,
       };
     }
 
@@ -509,6 +524,7 @@ export class ModelConfigService {
           aliasChain: [...fallbackResolution.aliasChain, requestedModel],
           baseModel: requestedModel,
           resolvedConfig: fallbackResolution.resolvedConfig,
+          contextWindowTokens: fallbackResolution.contextWindowTokens,
         };
       }
     }
@@ -601,10 +617,32 @@ export class ModelConfigService {
     }
 
     // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion
-    return {
-      model: resolved.model,
-      generateContentConfig: resolved.generateContentConfig,
-    } as ResolvedModelConfig;
+    return resolved as ResolvedModelConfig;
+  }
+
+  /**
+   * Returns the context window configured for a model or alias, or undefined if
+   * none is configured.
+   *
+   * Never throws: a broken alias is reported by the request path, and callers
+   * such as the UI only need a budget.
+   */
+  getContextWindowTokens(context: ModelConfigKey): number | undefined {
+    try {
+      const { model, contextWindowTokens } =
+        this.internalGetResolvedConfig(context);
+      if (contextWindowTokens !== undefined || !model) {
+        return contextWindowTokens;
+      }
+      // Overrides are matched against the requested name. If one of them
+      // redirected to another model, use the window configured for that model.
+      return model === context.model
+        ? undefined
+        : this.internalGetResolvedConfig({ ...context, model })
+            .contextWindowTokens;
+    } catch {
+      return undefined;
+    }
   }
 
   static isObject(item: unknown): item is Record<string, unknown> {
@@ -615,14 +653,30 @@ export class ModelConfigService {
    * Merges an override `ModelConfig` into a base `ModelConfig`.
    * The override's model name takes precedence if provided.
    * The `generateContentConfig` properties are deeply merged.
+   * The context window describes a specific model, so the base's value is
+   * dropped when the override switches to a different model.
    */
   static merge(base: ModelConfig, override: ModelConfig): ModelConfig {
+    const switchesModel =
+      override.model !== undefined &&
+      base.model !== undefined &&
+      override.model !== base.model;
+    const inheritedWindow = switchesModel
+      ? undefined
+      : base.contextWindowTokens;
+    const contextWindowTokens = isValidContextWindow(
+      override.contextWindowTokens,
+    )
+      ? override.contextWindowTokens
+      : inheritedWindow;
+
     return {
       model: override.model ?? base.model,
       generateContentConfig: ModelConfigService.deepMerge(
         base.generateContentConfig,
         override.generateContentConfig,
       ),
+      ...(contextWindowTokens !== undefined && { contextWindowTokens }),
     };
   }
 

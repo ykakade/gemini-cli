@@ -4,16 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { tokenLimit } from '@google/gemini-cli-core';
+import type { Config } from '@google/gemini-cli-core';
+
+type ContextWindowSource = Pick<Config, 'getContextWindowTokens'>;
 
 export function getContextUsagePercentage(
   promptTokenCount: number,
   model: string | undefined,
+  config: ContextWindowSource,
 ): number {
   if (!model || typeof model !== 'string' || model.length === 0) {
     return 0;
   }
-  const limit = tokenLimit(model);
+  const limit = config.getContextWindowTokens(model);
   if (limit <= 0) {
     return 0;
   }
@@ -23,7 +26,8 @@ export function getContextUsagePercentage(
 export function isContextUsageHigh(
   promptTokenCount: number,
   model: string | undefined,
+  config: ContextWindowSource,
   threshold = 0.6,
 ): boolean {
-  return getContextUsagePercentage(promptTokenCount, model) > threshold;
+  return getContextUsagePercentage(promptTokenCount, model, config) > threshold;
 }

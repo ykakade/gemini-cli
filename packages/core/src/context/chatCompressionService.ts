@@ -8,7 +8,6 @@ import type { Content, Part } from '@google/genai';
 import type { Config } from '../config/config.js';
 import type { GeminiChat } from '../core/geminiChat.js';
 import { type ChatCompressionInfo, CompressionStatus } from '../core/turn.js';
-import { tokenLimit } from '../core/tokenLimits.js';
 import { getCompressionPrompt } from '../core/prompts.js';
 import { getResponseText } from '../utils/partUtils.js';
 import { logChatCompression } from '../telemetry/loggers.js';
@@ -692,6 +691,7 @@ export class ChatCompressionService {
     config: Config,
     hasFailedCompressionAttempt: boolean,
     abortSignal?: AbortSignal,
+    contextWindowTokens: number = config.getContextWindowTokens(model),
   ): Promise<{ newHistory: Content[] | null; info: ChatCompressionInfo }> {
     const curatedHistory = chat.getHistory(true);
 
@@ -724,7 +724,7 @@ export class ChatCompressionService {
         (await config.getCompressionThreshold()) ??
         DEFAULT_COMPRESSION_TOKEN_THRESHOLD;
       const isOverModelThreshold =
-        originalTokenCount >= threshold * tokenLimit(model);
+        originalTokenCount >= threshold * contextWindowTokens;
 
       if (!isOverModelThreshold) {
         return {
@@ -800,7 +800,7 @@ export class ChatCompressionService {
     );
 
     const historyForSummarizer =
-      originalToCompressTokenCount < tokenLimit(model)
+      originalToCompressTokenCount < contextWindowTokens
         ? originalHistoryToCompress
         : historyToCompressTruncated;
 

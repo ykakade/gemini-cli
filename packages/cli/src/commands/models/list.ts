@@ -8,9 +8,7 @@ import type { CommandModule } from 'yargs';
 import {
   type Config,
   AuthType,
-  tokenLimit,
   outputTokenLimit,
-  DEFAULT_TOKEN_LIMIT,
   getAuthTypeFromEnv,
   debugLogger,
 } from '@google/gemini-cli-core';
@@ -80,7 +78,7 @@ export function getModelListings(
   const { availableModels } = buildAvailableModels(config, settings);
 
   return (availableModels ?? []).map((m) => {
-    const inputTokens = tokenLimit(m.modelId) ?? DEFAULT_TOKEN_LIMIT;
+    const inputTokens = config.getContextWindowTokens(m.modelId);
     const outputTokens = outputTokenLimit(m.modelId);
     return {
       modelId: m.modelId,

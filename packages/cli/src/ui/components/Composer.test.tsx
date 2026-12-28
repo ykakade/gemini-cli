@@ -233,6 +233,7 @@ const createMockUIActions = (): UIActions =>
 const createMockConfig = (overrides = {}): Config =>
   ({
     getModel: vi.fn(() => 'gemini-1.5-pro'),
+    getContextWindowTokens: vi.fn((model: string) => tokenLimit(model)),
     getTargetDir: vi.fn(() => '/test/dir'),
     getDebugMode: vi.fn(() => false),
     getAccessibility: vi.fn(() => ({})),

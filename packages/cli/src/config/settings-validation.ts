@@ -28,6 +28,9 @@ function buildZodSchemaFromJsonSchema(def: any): z.ZodTypeAny {
     return buildPrimitiveSchema('string');
   }
   if (def.type === 'number') return buildPrimitiveSchema('number');
+  if (def.type === 'integer') {
+    return buildPrimitiveSchema('integer', def.minimum);
+  }
   if (def.type === 'boolean') return buildPrimitiveSchema('boolean');
 
   if (def.type === 'array') {
@@ -124,18 +127,21 @@ function buildObjectShapeFromProperties(
 }
 
 /**
- * Builds a Zod schema for primitive types (string, number, boolean)
+ * Builds a Zod schema for primitive types (string, number, integer, boolean)
  */
 function buildPrimitiveSchema(
-  type: 'string' | 'number' | 'boolean',
+  type: 'string' | 'number' | 'integer' | 'boolean',
   minimum?: number,
 ): z.ZodTypeAny {
   switch (type) {
     case 'string':
       return z.string();
-    case 'number': {
-      const numberSchema =
-        minimum !== undefined ? z.number().min(minimum) : z.number();
+    case 'number':
+    case 'integer': {
+      let numberSchema = type === 'integer' ? z.number().int() : z.number();
+      if (minimum !== undefined) {
+        numberSchema = numberSchema.min(minimum);
+      }
       return z.preprocess((val) => {
         if (typeof val === 'string' && val.trim() !== '') {
           const num = Number(val);

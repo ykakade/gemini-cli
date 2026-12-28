@@ -129,6 +129,7 @@ import {
 } from '../context/chatCompressionService.js';
 import type {
   ModelConfigKey,
+  ModelConfigOverride,
   ResolvedModelConfig,
 } from '../services/modelConfigService.js';
 import { getModelConfigAlias, type AgentRegistry } from './registry.js';
@@ -4400,6 +4401,63 @@ describe('LocalAgentExecutor', () => {
         }
       },
     );
+
+    describe('context window', () => {
+      const compressWith = async (
+        customOverrides: ModelConfigOverride[],
+        lastResolvedModel?: string,
+      ) => {
+        for (const override of customOverrides) {
+          mockConfig.modelConfigService.registerRuntimeModelOverride(override);
+        }
+        const executor = await LocalAgentExecutor.create(
+          createTestDefinition(),
+          mockConfig,
+          onActivity,
+        );
+        executor['lastResolvedModel'] = lastResolvedModel;
+        mockCompress.mockResolvedValue({
+          newHistory: null,
+          info: { compressionStatus: CompressionStatus.NOOP },
+        });
+        const chat = {
+          getHistory: vi.fn().mockReturnValue([]),
+          getLastPromptTokenCount: vi.fn().mockReturnValue(100),
+          setHistory: vi.fn(),
+        } as unknown as GeminiChat;
+
+        await executor['tryCompressChat'](chat, 'prompt-id', signal);
+        return mockCompress.mock.lastCall?.[7];
+      };
+
+      it('should use the built-in limit by default', async () => {
+        expect(await compressWith([])).toBe(1_048_576);
+      });
+
+      it('should use the window of the model the agent resolved to', async () => {
+        const overrides = [
+          {
+            match: { model: 'my-gateway-model' },
+            modelConfig: { contextWindowTokens: 32_000 },
+          },
+        ];
+        expect(await compressWith(overrides, 'my-gateway-model')).toBe(32_000);
+      });
+
+      it('should prefer a window scoped to the agent', async () => {
+        const overrides = [
+          {
+            match: { model: 'my-gateway-model' },
+            modelConfig: { contextWindowTokens: 32_000 },
+          },
+          {
+            match: { overrideScope: createTestDefinition().name },
+            modelConfig: { contextWindowTokens: 8_000 },
+          },
+        ];
+        expect(await compressWith(overrides, 'my-gateway-model')).toBe(8_000);
+      });
+    });
 
     it('should attempt to compress chat history on each turn', async () => {
       const definition = createTestDefinition();

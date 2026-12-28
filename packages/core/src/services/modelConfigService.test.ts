@@ -9,6 +9,7 @@ import { DEFAULT_MODEL_CONFIGS } from '../config/defaultModelConfigs.js';
 import {
   ModelConfigService,
   type ModelConfigAlias,
+  type ModelConfigKey,
   type ModelConfigServiceConfig,
 } from './modelConfigService.js';
 
@@ -1183,6 +1184,161 @@ describe('ModelConfigService', () => {
       expect(optionsWithUndefined.map((o) => o.modelId)).toContain(
         'gemini-3-pro',
       );
+    });
+  });
+
+  describe('contextWindowTokens', () => {
+    const window = (
+      config: ModelConfigServiceConfig,
+      key: ModelConfigKey,
+    ): number | undefined =>
+      new ModelConfigService(config).getContextWindowTokens(key);
+
+    it('should return undefined when no window is configured', () => {
+      expect(
+        window(DEFAULT_MODEL_CONFIGS, { model: 'my-model' }),
+      ).toBeUndefined();
+    });
+
+    it.each([32_000, 1_234_567])(
+      'should resolve a window of %i tokens from an override',
+      (contextWindowTokens) => {
+        const service = new ModelConfigService({
+          customOverrides: [
+            {
+              match: { model: 'my-model' },
+              modelConfig: { contextWindowTokens },
+            },
+          ],
+        });
+
+        expect(service.getContextWindowTokens({ model: 'my-model' })).toBe(
+          contextWindowTokens,
+        );
+        expect(
+          service.getResolvedConfig({ model: 'my-model' }).contextWindowTokens,
+        ).toBe(contextWindowTokens);
+        expect(
+          service.getContextWindowTokens({ model: 'other-model' }),
+        ).toBeUndefined();
+      },
+    );
+
+    it('should keep the window out of the config sent to the API', () => {
+      const resolved = new ModelConfigService({
+        customAliases: {
+          mine: {
+            modelConfig: {
+              model: 'my-model',
+              contextWindowTokens: 32_000,
+              generateContentConfig: { temperature: 0 },
+            },
+          },
+        },
+      }).getResolvedConfig({ model: 'mine' });
+
+      expect(resolved.generateContentConfig).toEqual({ temperature: 0 });
+    });
+
+    it.each([0, -1, 1.5, NaN, Infinity, '32000', null])(
+      'should ignore the invalid value %s and keep the inherited one',
+      (invalid) => {
+        const contextWindowTokens = invalid as unknown as number;
+        const override = {
+          match: { model: 'my-model' },
+          modelConfig: { contextWindowTokens },
+        };
+
+        expect(
+          window({ customOverrides: [override] }, { model: 'my-model' }),
+        ).toBeUndefined();
+        expect(
+          window(
+            {
+              overrides: [
+                {
+                  match: { model: 'my-model' },
+                  modelConfig: { contextWindowTokens: 32_000 },
+                },
+              ],
+              customOverrides: [override],
+            },
+            { model: 'my-model' },
+          ),
+        ).toBe(32_000);
+      },
+    );
+
+    it('should inherit the window through an alias chain', () => {
+      const config: ModelConfigServiceConfig = {
+        customAliases: {
+          small: { modelConfig: { contextWindowTokens: 32_000 } },
+          child: { extends: 'small', modelConfig: { model: 'my-model' } },
+          same: { extends: 'child', modelConfig: { model: 'my-model' } },
+          switched: { extends: 'child', modelConfig: { model: 'other' } },
+        },
+      };
+
+      expect(window(config, { model: 'child' })).toBe(32_000);
+      expect(window(config, { model: 'same' })).toBe(32_000);
+      // The inherited window described `my-model`, not `other`.
+      expect(window(config, { model: 'switched' })).toBeUndefined();
+    });
+
+    it('should prefer the more specific override', () => {
+      const config: ModelConfigServiceConfig = {
+        customOverrides: [
+          {
+            match: { model: 'my-model', overrideScope: 'my-agent' },
+            modelConfig: { contextWindowTokens: 8_000 },
+          },
+          {
+            match: { model: 'my-model' },
+            modelConfig: { contextWindowTokens: 32_000 },
+          },
+        ],
+      };
+
+      expect(window(config, { model: 'my-model' })).toBe(32_000);
+      expect(
+        window(config, { model: 'my-model', overrideScope: 'my-agent' }),
+      ).toBe(8_000);
+    });
+
+    it('should use the window of the model an override redirects to', () => {
+      const service = new ModelConfigService({
+        customOverrides: [
+          {
+            match: { model: 'primary' },
+            modelConfig: { contextWindowTokens: 200_000 },
+          },
+          {
+            match: { model: 'fallback' },
+            modelConfig: { contextWindowTokens: 32_000 },
+          },
+        ],
+      });
+      expect(service.getContextWindowTokens({ model: 'primary' })).toBe(
+        200_000,
+      );
+
+      service.registerRuntimeModelOverride({
+        match: { model: 'primary' },
+        modelConfig: { model: 'fallback' },
+      });
+
+      expect(service.getContextWindowTokens({ model: 'primary' })).toBe(32_000);
+    });
+
+    it('should not throw for an alias that cannot be resolved', () => {
+      expect(
+        window(
+          {
+            customAliases: { broken: { extends: 'missing', modelConfig: {} } },
+          },
+          { model: 'broken' },
+        ),
+      ).toBeUndefined();
     });
   });
 });

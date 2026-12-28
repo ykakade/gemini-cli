@@ -37,7 +37,6 @@ import {
 import type { ValidationRequiredError } from '../utils/googleQuotaErrors.js';
 import { getErrorStatus } from '../utils/httpErrors.js';
 import { getErrorMessage, isAbortError } from '../utils/errors.js';
-import { tokenLimit } from './tokenLimits.js';
 import type {
   ChatRecordingService,
   ResumedSessionData,
@@ -781,7 +780,8 @@ export class GeminiClient {
     }
 
     const remainingTokenCount =
-      tokenLimit(modelForLimitCheck) - this.getChat().getLastPromptTokenCount();
+      this.config.getContextWindowTokens(modelForLimitCheck) -
+      this.getChat().getLastPromptTokenCount();
 
     await this.tryMaskToolOutputs(this.getHistory());
 

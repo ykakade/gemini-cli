@@ -124,6 +124,55 @@ describe('settings-validation', () => {
       expect(negativeResult.success).toBe(false);
     });
 
+    describe('contextWindowTokens', () => {
+      const locations = [
+        {
+          name: 'customAliases',
+          wrap: (modelConfig: object) => ({
+            modelConfigs: { customAliases: { mine: { modelConfig } } },
+          }),
+        },
+        {
+          name: 'customOverrides',
+          wrap: (modelConfig: object) => ({
+            modelConfigs: {
+              customOverrides: [{ match: { model: 'mine' }, modelConfig }],
+            },
+          }),
+        },
+        {
+          name: 'agent overrides',
+          wrap: (modelConfig: object) => ({
+            agents: { overrides: { mine: { modelConfig } } },
+          }),
+        },
+      ];
+
+      it.each(locations)('should validate the value in $name', ({ wrap }) => {
+        const valid = wrap({
+          model: 'my-model',
+          contextWindowTokens: 1_234_567,
+          generateContentConfig: { temperature: 0 },
+        });
+        expect(validateSettings(valid).data).toEqual(valid);
+
+        for (const contextWindowTokens of [0, -1, 1.5, Infinity, 'many']) {
+          const result = validateSettings(wrap({ contextWindowTokens }));
+          expect(result.success).toBe(false);
+          expect(result.error?.issues[0]?.path.at(-1)).toBe(
+            'contextWindowTokens',
+          );
+        }
+      });
+
+      it('should coerce a numeric string from an environment variable', () => {
+        const { wrap } = locations[0];
+        expect(
+          validateSettings(wrap({ contextWindowTokens: '32000' })).data,
+        ).toEqual(wrap({ contextWindowTokens: 32_000 }));
+      });
+    });
+
     it('should accept unknown top-level keys (for migration compatibility)', () => {
       const settingsWithUnknownKey = {
         unknownKey: 'some value',

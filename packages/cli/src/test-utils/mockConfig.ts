@@ -5,7 +5,7 @@
  */
 
 import { vi } from 'vitest';
-import { NoopSandboxManager } from '@google/gemini-cli-core';
+import { NoopSandboxManager, tokenLimit } from '@google/gemini-cli-core';
 import type { Config } from '@google/gemini-cli-core';
 import {
   createTestMergedSettings,
@@ -67,6 +67,7 @@ export const createMockConfig = (overrides: Partial<Config> = {}): Config =>
     getFileSystemService: vi.fn(() => ({})),
     clientVersion: '1.0.0',
     getModel: vi.fn().mockReturnValue('gemini-pro'),
+    getContextWindowTokens: vi.fn((model: string) => tokenLimit(model)),
     getWorkingDir: vi.fn().mockReturnValue('/mock/cwd'),
     getToolRegistry: vi.fn().mockReturnValue({
       getTools: vi.fn().mockReturnValue([]),

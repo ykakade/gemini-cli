@@ -19,6 +19,7 @@ import {
   type Config,
   AuthType,
   LATEST_GEMINI_FLASH_MODEL,
+  tokenLimit,
   setFlashModels,
   resetModelsForTesting,
 } from '@google/gemini-cli-core';
@@ -33,6 +34,7 @@ import { validateAuthMethod } from '../../config/auth.js';
 import { loadCliConfig } from '../../config/config.js';
 import { buildAvailableModels } from '../../acp/acpUtils.js';
 import { exitCli } from '../utils.js';
+import { createMockConfig } from '../../test-utils/mockConfig.js';
 
 vi.mock('../../config/settings.js');
 vi.mock('../../config/auth.js', () => ({
@@ -81,6 +83,7 @@ describe('models list command', () => {
       merged: {},
     } as unknown as LoadedSettings);
     mockLoadCliConfig.mockResolvedValue({
+      getContextWindowTokens: tokenLimit,
       storage: { initialize: vi.fn().mockResolvedValue(undefined) },
     } as unknown as Config);
     mockBuildAvailableModels.mockReturnValue({
@@ -101,7 +104,7 @@ describe('models list command', () => {
 
   describe('getModelListings', () => {
     it('should map available models with token limits and aliases', () => {
-      const mockConfig = {} as unknown as Config;
+      const mockConfig = createMockConfig();
       const mockSettings = { merged: {} } as unknown as LoadedSettings;
 
       const listings = getModelListings(mockConfig, mockSettings);
@@ -138,7 +141,7 @@ describe('models list command', () => {
         currentModelId: 'custom-new-model',
       });
 
-      const mockConfig = {} as unknown as Config;
+      const mockConfig = createMockConfig();
       const mockSettings = { merged: {} } as unknown as LoadedSettings;
 
       const listings = getModelListings(mockConfig, mockSettings);
@@ -149,6 +152,20 @@ describe('models list command', () => {
         inputTokens: 1_048_576,
       });
       expect(listings[0].contextLimits.outputTokens).toBeUndefined();
+    });
+
+    it('should report the context window configured for a model', () => {
+      const mockConfig = createMockConfig({
+        getContextWindowTokens: (model) =>
+          model === 'gemini-2.5-flash' ? 32_000 : tokenLimit(model),
+      });
+      const mockSettings = { merged: {} } as unknown as LoadedSettings;
+
+      const listings = getModelListings(mockConfig, mockSettings);
+
+      expect(listings.map((l) => l.contextLimits.inputTokens)).toEqual([
+        1_048_576, 1_048_576, 32_000,
+      ]);
     });
 
     it('should fall back to modelId when name is undefined', () => {
@@ -163,7 +180,7 @@ describe('models list command', () => {
         currentModelId: 'nameless-model',
       });
 
-      const mockConfig = {} as unknown as Config;
+      const mockConfig = createMockConfig();
       const mockSettings = { merged: {} } as unknown as LoadedSettings;
 
       const listings = getModelListings(mockConfig, mockSettings);
@@ -179,7 +196,7 @@ describe('models list command', () => {
         currentModelId: 'auto',
       });
 
-      const mockConfig = {} as unknown as Config;
+      const mockConfig = createMockConfig();
       const mockSettings = { merged: {} } as unknown as LoadedSettings;
 
       const listings = getModelListings(mockConfig, mockSettings);
@@ -253,6 +270,7 @@ describe('models list command', () => {
     it('should pass custom argv and initialize storage when handleList is called', async () => {
       const mockStorage = { initialize: vi.fn().mockResolvedValue(undefined) };
       mockLoadCliConfig.mockResolvedValueOnce({
+        getContextWindowTokens: tokenLimit,
         storage: mockStorage,
       } as unknown as Config);
 
@@ -283,6 +301,7 @@ describe('models list command', () => {
       });
 
       const mockConfig = {
+        getContextWindowTokens: tokenLimit,
         storage: { initialize: vi.fn().mockResolvedValue(undefined) },
         refreshAuth: mockRefreshAuth,
         getModel: vi.fn().mockReturnValue('auto'),
@@ -350,6 +369,7 @@ describe('models list command', () => {
       vi.stubEnv('GEMINI_API_KEY', 'test-api-key');
       const mockRefreshAuth = vi.fn().mockResolvedValue(undefined);
       mockLoadCliConfig.mockResolvedValueOnce({
+        getContextWindowTokens: tokenLimit,
         storage: { initialize: vi.fn().mockResolvedValue(undefined) },
         refreshAuth: mockRefreshAuth,
       } as unknown as Config);
@@ -365,6 +385,7 @@ describe('models list command', () => {
     it('should skip refreshAuth when security.auth.useExternal is true', async () => {
       const mockRefreshAuth = vi.fn().mockResolvedValue(undefined);
       mockLoadCliConfig.mockResolvedValueOnce({
+        getContextWindowTokens: tokenLimit,
         storage: { initialize: vi.fn().mockResolvedValue(undefined) },
         refreshAuth: mockRefreshAuth,
       } as unknown as Config);
@@ -391,6 +412,7 @@ describe('models list command', () => {
         .fn()
         .mockRejectedValue(new Error('Auth failed'));
       mockLoadCliConfig.mockResolvedValueOnce({
+        getContextWindowTokens: tokenLimit,
         storage: { initialize: vi.fn().mockResolvedValue(undefined) },
         refreshAuth: mockRefreshAuth,
       } as unknown as Config);
@@ -415,6 +437,7 @@ describe('models list command', () => {
     it('should suppress browser launch on config before calling refreshAuth', async () => {
       let browserSuppressedDuringRefresh = false;
       const mockConfig = {
+        getContextWindowTokens: tokenLimit,
         storage: { initialize: vi.fn().mockResolvedValue(undefined) },
         isBrowserLaunchSuppressed: () => false,
         refreshAuth: vi.fn().mockImplementation(async () => {
@@ -446,6 +469,7 @@ describe('models list command', () => {
       );
       const mockRefreshAuth = vi.fn().mockResolvedValue(undefined);
       mockLoadCliConfig.mockResolvedValueOnce({
+        getContextWindowTokens: tokenLimit,
         storage: { initialize: vi.fn().mockResolvedValue(undefined) },
         refreshAuth: mockRefreshAuth,
       } as unknown as Config);
@@ -474,6 +498,7 @@ describe('models list command', () => {
       vi.stubEnv('GOOGLE_GEMINI_BASE_URL', 'https://gateway.example.com');
       const mockRefreshAuth = vi.fn().mockResolvedValue(undefined);
       mockLoadCliConfig.mockResolvedValueOnce({
+        getContextWindowTokens: tokenLimit,
         storage: { initialize: vi.fn().mockResolvedValue(undefined) },
         refreshAuth: mockRefreshAuth,
       } as unknown as Config);
@@ -490,6 +515,7 @@ describe('models list command', () => {
     it('should throw before refreshing auth when enforcedType conflicts with selectedType', async () => {
       const mockRefreshAuth = vi.fn().mockResolvedValue(undefined);
       mockLoadCliConfig.mockResolvedValueOnce({
+        getContextWindowTokens: tokenLimit,
         storage: { initialize: vi.fn().mockResolvedValue(undefined) },
         refreshAuth: mockRefreshAuth,
       } as unknown as Config);
@@ -526,6 +552,7 @@ describe('models list command', () => {
 
       const mockRefreshAuth = vi.fn().mockResolvedValue(undefined);
       mockLoadCliConfig.mockResolvedValueOnce({
+        getContextWindowTokens: tokenLimit,
         storage: { initialize: vi.fn().mockResolvedValue(undefined) },
         refreshAuth: mockRefreshAuth,
       } as unknown as Config);
@@ -557,6 +584,7 @@ describe('models list command', () => {
       );
       const mockRefreshAuth = vi.fn().mockResolvedValue(undefined);
       mockLoadCliConfig.mockResolvedValueOnce({
+        getContextWindowTokens: tokenLimit,
         storage: { initialize: vi.fn().mockResolvedValue(undefined) },
         refreshAuth: mockRefreshAuth,
       } as unknown as Config);
@@ -588,6 +616,7 @@ describe('models list command', () => {
         .fn()
         .mockRejectedValue(new Error('OAuth credentials missing'));
       mockLoadCliConfig.mockResolvedValueOnce({
+        getContextWindowTokens: tokenLimit,
         storage: { initialize: vi.fn().mockResolvedValue(undefined) },
         refreshAuth: mockRefreshAuth,
       } as unknown as Config);

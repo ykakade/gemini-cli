@@ -2048,7 +2048,9 @@
             }
           },
           "type": "object",
-          "additionalProperties": true
+          "additionalProperties": {
+            "$ref": "#/$defs/ModelConfigAlias"
+          }
         },
         "customAliases": {
           "title": "Custom Model Config Aliases",
@@ -2056,7 +2058,9 @@
           "markdownDescription": "Custom named presets for model configs. These are merged with (and override) the built-in aliases.\n\n- Category: `Model`\n- Requires restart: `no`\n- Default: `{}`",
           "default": {},
           "type": "object",
-          "additionalProperties": true
+          "additionalProperties": {
+            "$ref": "#/$defs/ModelConfigAlias"
+          }
         },
         "customOverrides": {
           "title": "Custom Model Config Overrides",
@@ -2064,7 +2068,9 @@
           "markdownDescription": "Custom model config overrides. These are merged with (and added to) the built-in overrides.\n\n- Category: `Model`\n- Requires restart: `no`\n- Default: `[]`",
           "default": [],
           "type": "array",
-          "items": {}
+          "items": {
+            "$ref": "#/$defs/ModelConfigOverride"
+          }
         },
         "overrides": {
           "title": "Model Config Overrides",
@@ -2072,7 +2078,9 @@
           "markdownDescription": "Apply specific configuration overrides based on matches, with a primary key of model (or alias). The most specific match will be used.\n\n- Category: `Model`\n- Requires restart: `no`\n- Default: `[]`",
           "default": [],
           "type": "array",
-          "items": {}
+          "items": {
+            "$ref": "#/$defs/ModelConfigOverride"
+          }
         },
         "modelDefinitions": {
           "title": "Model Definitions",
@@ -4340,7 +4348,15 @@
       "properties": {
         "modelConfig": {
           "type": "object",
-          "additionalProperties": true
+          "description": "Model configuration.",
+          "additionalProperties": true,
+          "properties": {
+            "contextWindowTokens": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "The input context window of the model, in tokens. Overrides the built-in limit used for compression, overflow checks, and usage display."
+            }
+          }
         },
         "runConfig": {
           "type": "object",
@@ -4616,6 +4632,44 @@
                   "description": "Timeout in milliseconds for hook execution."
                 }
               }
+            }
+          }
+        }
+      }
+    },
+    "ModelConfigAlias": {
+      "type": "object",
+      "description": "Named model configuration preset.",
+      "additionalProperties": true,
+      "properties": {
+        "modelConfig": {
+          "type": "object",
+          "description": "Model configuration.",
+          "additionalProperties": true,
+          "properties": {
+            "contextWindowTokens": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "The input context window of the model, in tokens. Overrides the built-in limit used for compression, overflow checks, and usage display."
+            }
+          }
+        }
+      }
+    },
+    "ModelConfigOverride": {
+      "type": "object",
+      "description": "Model configuration applied to requests that match the given criteria.",
+      "additionalProperties": true,
+      "properties": {
+        "modelConfig": {
+          "type": "object",
+          "description": "Model configuration.",
+          "additionalProperties": true,
+          "properties": {
+            "contextWindowTokens": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "The input context window of the model, in tokens. Overrides the built-in limit used for compression, overflow checks, and usage display."
             }
           }
         }

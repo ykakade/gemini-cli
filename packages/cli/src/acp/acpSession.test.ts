@@ -125,6 +125,7 @@ describe('Session', () => {
     mockConfig = {
       getModel: vi.fn().mockReturnValue('gemini-pro'),
       getActiveModel: vi.fn().mockReturnValue('gemini-pro'),
+      getContextWindowTokens: vi.fn().mockReturnValue(32_000),
       getModelRouterService: vi.fn().mockReturnValue({
         route: vi.fn().mockResolvedValue({ model: 'resolved-model' }),
       }),
@@ -411,7 +412,7 @@ describe('Session', () => {
       update: {
         sessionUpdate: 'usage_update',
         used: 165,
-        size: expect.any(Number),
+        size: 32_000,
       },
     });
   });

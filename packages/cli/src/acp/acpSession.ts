@@ -40,7 +40,6 @@ import {
   type ToolConfirmationRequest,
   resolveAtCommandPath,
   type ResolvedAtCommandPath,
-  tokenLimit,
 } from '@google/gemini-cli-core';
 import * as acp from '@agentclientprotocol/sdk';
 import type { Part, FunctionCall } from '@google/genai';
@@ -544,7 +543,7 @@ export class Session {
                 await this.sendUpdate({
                   sessionUpdate: 'usage_update',
                   used: turnInputTokens + turnOutputTokens,
-                  size: tokenLimit(
+                  size: this.context.config.getContextWindowTokens(
                     turnModelId || this.context.config.getModel(),
                   ),
                 });
