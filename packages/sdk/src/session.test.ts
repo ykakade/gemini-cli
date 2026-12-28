@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Config } from '@google/gemini-cli-core';
 import { GeminiCliSession } from './session.js';
 import type { GeminiCliAgent } from './agent.js';
 import type { GeminiCliAgentOptions } from './types.js';
@@ -42,6 +43,7 @@ const mockConfig = {
   getSessionId: vi.fn().mockReturnValue('mock-session-id'),
   getWorkingDir: vi.fn().mockReturnValue('/tmp'),
   setUserMemory: vi.fn(),
+  dispose: vi.fn().mockResolvedValue(undefined),
 };
 
 // Mock scheduleAgentTools at module level so tests can override it
@@ -186,6 +188,135 @@ describe('GeminiCliSession initialize()', () => {
     };
     const session = new GeminiCliSession(options, 'session-init-6', mockAgent);
     await expect(session.initialize()).resolves.toBeUndefined();
+  });
+});
+
+describe('GeminiCliSession resource lifecycle', () => {
+  it('does not create a Config until the session is initialized', async () => {
+    const session = new GeminiCliSession(baseOptions, 'lazy', mockAgent);
+    expect(Config).not.toHaveBeenCalled();
+
+    await session.initialize();
+    expect(Config).toHaveBeenCalledOnce();
+  });
+
+  it('shares one initialization between overlapping calls', async () => {
+    const session = new GeminiCliSession(baseOptions, 'overlap', mockAgent);
+    await Promise.all([
+      session.initialize(),
+      session.initialize(),
+      session.sendStream('Hello').next(),
+    ]);
+
+    expect(Config).toHaveBeenCalledOnce();
+    expect(mockConfig.refreshAuth).toHaveBeenCalledOnce();
+    expect(mockConfig.initialize).toHaveBeenCalledOnce();
+  });
+
+  it('disposes the Config of a failed initialization and allows a retry', async () => {
+    mockConfig.initialize.mockRejectedValueOnce(new Error('init failed'));
+    const session = new GeminiCliSession(baseOptions, 'retry', mockAgent);
+
+    await expect(session.initialize()).rejects.toThrow('init failed');
+    expect(mockConfig.dispose).toHaveBeenCalledOnce();
+
+    await session.initialize();
+    expect(Config).toHaveBeenCalledTimes(2);
+    expect(mockConfig.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('reports the initialization error even if cleanup fails', async () => {
+    mockConfig.initialize.mockRejectedValueOnce(new Error('init failed'));
+    mockConfig.dispose.mockRejectedValueOnce(new Error('dispose failed'));
+    const session = new GeminiCliSession(baseOptions, 'cleanup', mockAgent);
+
+    await expect(session.initialize()).rejects.toThrow('init failed');
+  });
+
+  it('disposes the Config once when dispose() is called repeatedly', async () => {
+    const session = new GeminiCliSession(baseOptions, 'twice', mockAgent);
+    await session.initialize();
+
+    await Promise.all([session.dispose(), session.dispose()]);
+    await session.dispose();
+
+    expect(mockConfig.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('can be disposed without being initialized', async () => {
+    const session = new GeminiCliSession(baseOptions, 'unused', mockAgent);
+    await expect(session.dispose()).resolves.toBeUndefined();
+    expect(Config).not.toHaveBeenCalled();
+  });
+
+  it('rejects use after dispose()', async () => {
+    const session = new GeminiCliSession(baseOptions, 'gone', mockAgent);
+    await session.initialize();
+    await session.dispose();
+
+    await expect(session.initialize()).rejects.toThrow('has been disposed');
+    await expect(session.sendStream('Hello').next()).rejects.toThrow(
+      'has been disposed',
+    );
+    expect(Config).toHaveBeenCalledOnce();
+  });
+
+  it('releases an initialization that is in flight when disposed', async () => {
+    let finishAuth!: () => void;
+    mockConfig.refreshAuth.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finishAuth = resolve;
+      }),
+    );
+    const session = new GeminiCliSession(baseOptions, 'in-flight', mockAgent);
+    const initialized = session.initialize();
+    const disposed = session.dispose();
+    finishAuth();
+
+    await expect(initialized).rejects.toThrow('has been disposed');
+    await disposed;
+    expect(mockConfig.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('aborts a running stream on dispose() and does not start another turn', async () => {
+    const { GeminiEventType } = await import('@google/gemini-cli-core');
+    mockClient.sendMessageStream.mockReturnValue(
+      (async function* () {
+        yield {
+          type: GeminiEventType.ToolCallRequest,
+          value: { callId: 'call-1', name: 'testTool', args: {} },
+        };
+      })(),
+    );
+    const session = new GeminiCliSession(baseOptions, 'streaming', mockAgent);
+    let toolSignal: AbortSignal | undefined;
+    mockScheduleAgentTools.mockImplementation(
+      async (_config, _calls, options: { signal: AbortSignal }) => {
+        toolSignal = options.signal;
+        expect(toolSignal.aborted).toBe(false);
+        await session.dispose();
+        return [];
+      },
+    );
+
+    for await (const _event of session.sendStream('Use the tool')) {
+      // consume stream
+    }
+
+    expect(toolSignal?.aborted).toBe(true);
+    expect(mockClient.sendMessageStream).toHaveBeenCalledOnce();
+  });
+
+  it('still aborts a stream through the signal passed by the caller', async () => {
+    const session = new GeminiCliSession(baseOptions, 'caller', mockAgent);
+    const controller = new AbortController();
+    for await (const _event of session.sendStream('Hi', controller.signal)) {
+      // consume stream
+    }
+    const signal = mockClient.sendMessageStream.mock.calls[0][1] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    controller.abort();
+    expect(signal.aborted).toBe(true);
   });
 });
 

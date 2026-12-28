@@ -22,6 +22,7 @@ import {
   ActivateSkillTool,
   type ResumedSessionData,
   PolicyDecision,
+  debugLogger,
 } from '@google/gemini-cli-core';
 
 import { type Tool, SdkTool } from './tool.js';
@@ -35,6 +36,12 @@ import type {
 import type { SkillReference } from './skills.js';
 import type { GeminiCliAgent } from './agent.js';
 
+/** Core objects that exist only while a session is initialized. */
+interface SessionRuntime {
+  readonly config: Config;
+  readonly client: GeminiClient;
+}
+
 /**
  * Represents an interactive conversation session with a Gemini CLI agent.
  *
@@ -42,16 +49,20 @@ import type { GeminiCliAgent } from './agent.js';
  * via streaming, handling tool calls, and maintaining conversation history.
  *
  * Create a session via {@link GeminiCliAgent.session} or resume one with
- * {@link GeminiCliAgent.resumeSession}.
+ * {@link GeminiCliAgent.resumeSession}. Creating a session does not acquire any
+ * process-wide resources; initializing it does. Call {@link dispose} to release
+ * them when the session is no longer needed.
  */
 export class GeminiCliSession {
-  private readonly config: Config;
+  private readonly configParams: ConfigParameters;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private readonly tools: Array<Tool<any>>;
   private readonly skillRefs: SkillReference[];
   private readonly instructions: SystemInstructions | undefined;
-  private client: GeminiClient | undefined;
-  private initialized = false;
+  private readonly disposeController = new AbortController();
+  private runtime: SessionRuntime | undefined;
+  private initPromise: Promise<SessionRuntime> | undefined;
+  private disposePromise: Promise<void> | undefined;
 
   constructor(
     options: GeminiCliAgentOptions,
@@ -71,7 +82,7 @@ export class GeminiCliSession {
       throw new Error('Instructions must be a string or a function.');
     }
 
-    const configParams: ConfigParameters = {
+    this.configParams = {
       sessionId: this.sessionId,
       targetDir: cwd,
       cwd,
@@ -91,8 +102,6 @@ export class GeminiCliSession {
         defaultDecision: PolicyDecision.ALLOW,
       },
     };
-
-    this.config = new Config(configParams);
   }
 
   /**
@@ -107,19 +116,97 @@ export class GeminiCliSession {
    * and registering tools. Must be called before {@link sendStream}.
    *
    * This method is idempotent — calling it multiple times has no effect
-   * after the first successful initialization.
+   * after the first successful initialization, and overlapping calls share one
+   * initialization. If initialization fails, everything it acquired is released
+   * and the next call starts again from scratch.
+   *
+   * @throws {Error} If the session has been disposed.
    */
   async initialize(): Promise<void> {
-    if (this.initialized) return;
+    await this.ensureInitialized();
+  }
 
+  /**
+   * Release the resources held by this session, such as process-wide event
+   * listeners. Any stream that is still running is aborted.
+   *
+   * This method is idempotent and is safe to call at any time, including before
+   * or during {@link initialize}. A disposed session cannot be used again; to
+   * continue the conversation, use {@link GeminiCliAgent.resumeSession}.
+   */
+  async dispose(): Promise<void> {
+    this.disposePromise ??= this.disposeRuntime();
+    return this.disposePromise;
+  }
+
+  private async disposeRuntime(): Promise<void> {
+    this.disposeController.abort();
+
+    try {
+      await this.initPromise;
+    } catch {
+      // A failed initialization releases its own resources and reports the
+      // error to the caller of initialize().
+    }
+
+    const runtime = this.runtime;
+    this.runtime = undefined;
+    await runtime?.config.dispose();
+  }
+
+  private get isDisposed(): boolean {
+    return this.disposeController.signal.aborted;
+  }
+
+  private throwIfDisposed(): void {
+    if (this.isDisposed) {
+      throw new Error(`Session ${this.sessionId} has been disposed.`);
+    }
+  }
+
+  private async ensureInitialized(): Promise<SessionRuntime> {
+    this.throwIfDisposed();
+    this.initPromise ??= this.createRuntime();
+    return this.initPromise;
+  }
+
+  /**
+   * Builds the core objects for this session. `Config` registers process-wide
+   * listeners as soon as it is constructed, so it is created here rather than in
+   * the session constructor, and disposed if any later step fails.
+   */
+  private async createRuntime(): Promise<SessionRuntime> {
+    let config: Config | undefined;
+    try {
+      config = new Config(this.configParams);
+      const client = await this.setUpConfig(config);
+      this.throwIfDisposed();
+      this.runtime = { config, client };
+      return this.runtime;
+    } catch (error) {
+      try {
+        await config?.dispose();
+      } catch (disposeError) {
+        debugLogger.warn(
+          'Failed to clean up after session initialization error:',
+          disposeError,
+        );
+      }
+      // Let the next initialize() call retry with a fresh Config.
+      this.initPromise = undefined;
+      throw error;
+    }
+  }
+
+  private async setUpConfig(config: Config): Promise<GeminiClient> {
     const authType = getAuthTypeFromEnv() || AuthType.COMPUTE_ADC;
 
-    await this.config.refreshAuth(authType);
-    await this.config.initialize();
+    await config.refreshAuth(authType);
+    await config.initialize();
 
     // Load additional skills from options
     if (this.skillRefs.length > 0) {
-      const skillManager = this.config.getSkillManager();
+      const skillManager = config.getSkillManager();
 
       const loadPromises = this.skillRefs.map(async (ref) => {
         try {
@@ -142,21 +229,21 @@ export class GeminiCliSession {
     }
 
     // Re-register ActivateSkillTool if we have skills
-    const skillManager = this.config.getSkillManager();
+    const skillManager = config.getSkillManager();
     if (skillManager.getSkills().length > 0) {
-      const loopContext: AgentLoopContext = this.config;
+      const loopContext: AgentLoopContext = config;
       const registry = loopContext.toolRegistry;
       const toolName = ActivateSkillTool.Name;
       if (registry.getTool(toolName)) {
         registry.unregisterTool(toolName);
       }
       registry.registerTool(
-        new ActivateSkillTool(this.config, loopContext.messageBus),
+        new ActivateSkillTool(config, loopContext.messageBus),
       );
     }
 
     // Register tools
-    const loopContext2: AgentLoopContext = this.config;
+    const loopContext2: AgentLoopContext = config;
     const registry = loopContext2.toolRegistry;
     const messageBus = loopContext2.messageBus;
 
@@ -165,7 +252,7 @@ export class GeminiCliSession {
       registry.registerTool(sdkTool);
     }
 
-    this.client = loopContext2.geminiClient;
+    const client = loopContext2.geminiClient;
 
     if (this.resumedData) {
       const history: Content[] = this.resumedData.conversation.messages.map(
@@ -181,10 +268,10 @@ export class GeminiCliSession {
           return { role, parts };
         },
       );
-      await this.client.resumeChat(history, this.resumedData);
+      await client.resumeChat(history, this.resumedData);
     }
 
-    this.initialized = true;
+    return client;
   }
 
   /**
@@ -193,11 +280,13 @@ export class GeminiCliSession {
    * Handles the full agentic loop: sends the user prompt, streams model
    * responses, executes any tool calls the model requests, and continues
    * the loop until the model produces a final response with no tool calls.
+   * Disposing the session aborts the stream.
    *
    * @param prompt - The user message to send.
    * @param signal - Optional {@link AbortSignal} to cancel the stream.
    * @yields {@link ServerGeminiStreamEvent} events as they are received from
    *   the model.
+   * @throws {Error} If the session was disposed before the stream started.
    *
    * @example
    * ```typescript
@@ -212,26 +301,27 @@ export class GeminiCliSession {
     prompt: string,
     signal?: AbortSignal,
   ): AsyncGenerator<ServerGeminiStreamEvent> {
-    if (!this.initialized || !this.client) {
-      await this.initialize();
-    }
-    const client = this.client!;
-    const abortSignal = signal ?? new AbortController().signal;
-    const sessionId = this.config.getSessionId();
+    const { config, client } = await this.ensureInitialized();
+    const abortSignal = AbortSignal.any(
+      signal
+        ? [signal, this.disposeController.signal]
+        : [this.disposeController.signal],
+    );
+    const sessionId = config.getSessionId();
 
-    const fs = new SdkAgentFilesystem(this.config);
-    const shell = new SdkAgentShell(this.config);
+    const fs = new SdkAgentFilesystem(config);
+    const shell = new SdkAgentShell(config);
 
     let request: Parameters<GeminiClient['sendMessageStream']>[0] = [
       { text: prompt },
     ];
 
-    while (true) {
+    while (!this.isDisposed) {
       if (typeof this.instructions === 'function') {
         const context: SessionContext = {
           sessionId,
           transcript: client.getHistory(),
-          cwd: this.config.getWorkingDir(),
+          cwd: config.getWorkingDir(),
           timestamp: new Date().toISOString(),
           fs,
           shell,
@@ -239,7 +329,8 @@ export class GeminiCliSession {
           session: this,
         };
         const newInstructions = await this.instructions(context);
-        this.config.setUserMemory(newInstructions);
+        if (this.isDisposed) return;
+        config.setUserMemory(newInstructions);
         client.updateSystemInstruction();
       }
 
@@ -273,7 +364,7 @@ export class GeminiCliSession {
       const context: SessionContext = {
         sessionId,
         transcript,
-        cwd: this.config.getWorkingDir(),
+        cwd: config.getWorkingDir(),
         timestamp: new Date().toISOString(),
         fs,
         shell,
@@ -281,7 +372,7 @@ export class GeminiCliSession {
         session: this,
       };
 
-      const loopContext: AgentLoopContext = this.config;
+      const loopContext: AgentLoopContext = config;
       const originalRegistry = loopContext.toolRegistry;
       const scopedRegistry: ToolRegistry = originalRegistry.clone();
       const originalGetTool = scopedRegistry.getTool.bind(scopedRegistry);
@@ -294,7 +385,7 @@ export class GeminiCliSession {
       };
 
       const completedCalls = await scheduleAgentTools(
-        this.config,
+        config,
         toolCallsToSchedule,
         {
           schedulerId: sessionId,

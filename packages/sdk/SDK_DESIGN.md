@@ -30,7 +30,19 @@ const session = simpleAgent.session();
 for await (const chunk of session.sendStream('what does this project do?')) {
   console.log(chunk); // equivalent to JSON streaming chunks
 }
+
+// Release the session's resources when you are done with it
+await session.dispose();
 ```
+
+Creating a session does not acquire any process-wide resources. They are
+acquired when the session is initialized, either explicitly with `initialize()`
+or by the first `sendStream()` call, and are held until `dispose()` is called.
+Long-lived processes should dispose of every session that they initialize.
+
+`dispose()` aborts any stream that is still running and can be called more than
+once. A disposed session cannot be used again. To continue the conversation, use
+`resumeSession()`.
 
 Validation:
 
