@@ -447,6 +447,24 @@ describe('sessionSummaryUtils', () => {
       });
     });
 
+    it('keeps the final message when appending a summary without a trailing newline', async () => {
+      const filePath = await writeSession(
+        chatsDir,
+        'session-2024-01-01T10-00-abc12345.jsonl',
+        buildJsonlSession({ userMessageCount: 2 }).trimEnd(),
+      );
+
+      await generateSummary(mockConfig);
+
+      const session =
+        await chatRecordingService.loadConversationRecord(filePath);
+      expect(session?.messages.map((message) => message.id)).toEqual([
+        '1',
+        '2',
+      ]);
+      expect(session?.summary).toBe('Add dark mode to the app');
+    });
+
     it('should backfill scratchpad without regenerating summary', async () => {
       const filePath = await writeSession(
         chatsDir,

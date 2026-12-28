@@ -13,6 +13,7 @@ import { isNodeError } from '../utils/errors.js';
 import {
   deleteSessionArtifactsAsync,
   deleteStoredSession,
+  ensureSessionTrailingNewline,
 } from '../utils/sessionOperations.js';
 import readline from 'node:readline';
 import { randomUUID } from 'node:crypto';
@@ -772,6 +773,8 @@ export class ChatRecordingService {
                 },
               });
             }
+          } else {
+            await ensureSessionTrailingNewline(this.conversationFile);
           }
 
           this.rebuildIndexAndWindow(this.cachedConversation.messages);
@@ -854,6 +857,7 @@ export class ChatRecordingService {
         let fileAlreadyExisted = false;
         if (fs.existsSync(this.conversationFile)) {
           fileAlreadyExisted = true;
+          await ensureSessionTrailingNewline(this.conversationFile);
           const loadedRecord = await loadConversationRecord(
             this.conversationFile,
           );

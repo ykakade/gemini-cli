@@ -282,6 +282,30 @@ describe('ChatRecordingService', () => {
       expect(conversation.kind).toBe('subagent');
     });
 
+    it('preserves the last message when reopening an unterminated subagent log', async () => {
+      await chatRecordingService.initialize(undefined, 'subagent');
+      chatRecordingService.recordMessage({
+        id: 'first',
+        type: 'user',
+        content: 'ping',
+        model: 'm',
+      });
+      const filePath = chatRecordingService.getConversationFilePath()!;
+      fs.truncateSync(filePath, fs.statSync(filePath).size - 1);
+
+      const reopened = new ChatRecordingService(mockConfig);
+      await reopened.initialize(undefined, 'subagent');
+      reopened.recordMessage({
+        id: 'second',
+        type: 'gemini',
+        content: 'pong',
+        model: 'm',
+      });
+
+      const session = await loadConversationRecord(filePath);
+      expect(session?.messages.map((m) => m.id)).toEqual(['first', 'second']);
+    });
+
     it('should create a subdirectory for subagents if parentSessionId is present', async () => {
       const parentSessionId = 'test-parent-uuid';
       Object.defineProperty(mockConfig, 'parentSessionId', {
@@ -395,6 +419,61 @@ describe('ChatRecordingService', () => {
       )) as ConversationRecord;
       expect(conversation.sessionId).toBe('old-session-id');
     });
+
+    it.each([
+      { tail: '', description: 'a complete final message without a newline' },
+      { tail: '\n{"id":', description: 'a truncated final record' },
+      { tail: '\n', description: 'a newline-terminated final message' },
+      { tail: '\r\n', description: 'a CRLF-terminated final message' },
+    ])(
+      'preserves record boundaries on resume after $description',
+      async ({ tail }) => {
+        const filePath = path.join(testTempDir, 'session.jsonl');
+        const timestamp = new Date().toISOString();
+        const metadata = {
+          sessionId: 'original',
+          projectHash: 'test-project-hash',
+          startTime: timestamp,
+          lastUpdated: timestamp,
+        };
+        const message = {
+          id: 'last',
+          type: 'user',
+          timestamp,
+          content: 'Hello 🌍',
+        };
+        const original =
+          JSON.stringify(metadata) + '\n' + JSON.stringify(message) + tail;
+        fs.writeFileSync(filePath, original);
+        const conversation = await loadConversationRecord(filePath);
+        expect(conversation?.messages).toEqual([message]);
+
+        await chatRecordingService.initialize({
+          filePath,
+          conversation: conversation!,
+        });
+        chatRecordingService.recordMessage({
+          id: 'follow-up',
+          type: 'user',
+          content: 'Continue',
+          model: undefined,
+        });
+
+        const contents = fs.readFileSync(filePath, 'utf8');
+        const prefix = original.endsWith('\n') ? original : original + '\n';
+        expect(contents.slice(0, prefix.length)).toBe(prefix);
+        expect(
+          JSON.parse(contents.slice(prefix.length).split('\n')[0]),
+        ).toMatchObject({
+          $set: { sessionId: metadata.sessionId },
+        });
+        const reloaded = await loadConversationRecord(filePath);
+        expect(reloaded?.messages.map((m) => m.id)).toEqual([
+          'last',
+          'follow-up',
+        ]);
+      },
+    );
 
     it('should safely handle resumed session files with undefined messages and initialize array', async () => {
       const chatsDir = path.join(testTempDir, 'chats');

@@ -7,6 +7,7 @@
 import type { Config } from '../config/config.js';
 import { SessionSummaryService } from './sessionSummaryService.js';
 import { BaseLlmClient } from '../core/baseLlmClient.js';
+import { ensureSessionTrailingNewline } from '../utils/sessionOperations.js';
 import { debugLogger } from '../utils/debugLogger.js';
 import {
   SESSION_FILE_PREFIX,
@@ -429,6 +430,7 @@ async function generateAndSaveSummary(
   }
 
   if (isJsonl) {
+    await ensureSessionTrailingNewline(sessionPath);
     await fs.appendFile(
       sessionPath,
       `${JSON.stringify({ $set: metadataUpdate })}\n`,

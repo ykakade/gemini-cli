@@ -17,6 +17,31 @@ const TOOL_OUTPUTS_DIR = 'tool-outputs';
 const CHATS_DIR = 'chats';
 
 /**
+ * Separate the next append from a complete or truncated final JSONL record.
+ * Check only the last byte when reopening an existing session for writing.
+ */
+export async function ensureSessionTrailingNewline(
+  filePath: string,
+): Promise<void> {
+  const file = await fs.open(
+    filePath,
+    fs.constants.O_RDWR | fs.constants.O_APPEND,
+  );
+  try {
+    const { size } = await file.stat();
+    if (size === 0) return;
+
+    const lastByte = Buffer.alloc(1);
+    const { bytesRead } = await file.read(lastByte, 0, 1, size - 1);
+    if (bytesRead === 1 && lastByte[0] !== 0x0a) {
+      await file.appendFile('\n');
+    }
+  } finally {
+    await file.close();
+  }
+}
+
+/**
  * Reserved directory names that must never be treated as a session id. A
  * crafted JSONL session file whose first record had `sessionId: "chats"`
  * (or any other reserved name) could otherwise resolve to the project's
