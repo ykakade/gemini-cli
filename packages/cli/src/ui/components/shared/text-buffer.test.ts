@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import stripAnsi from 'strip-ansi';
 import { act } from 'react';
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import {
@@ -42,7 +42,7 @@ import {
 } from './text-buffer.js';
 import { cpLen } from '../../utils/textUtils.js';
 import { type Key } from '../../hooks/useKeypress.js';
-import { escapePath } from '@google/gemini-cli-core';
+import { coreEvents, escapePath } from '@google/gemini-cli-core';
 
 vi.mock('../../contexts/SettingsContext.js', async (importOriginal) => {
   const actual =
@@ -2218,6 +2218,26 @@ Contrary to popular belief, Lorem Ipsum is not simply random text. It has roots 
       );
       expect(state.cursor).toEqual(expectedCursorPos);
     });
+  });
+
+  it('reports a failed external editor write and removes the temporary directory', async () => {
+    const { result } = await renderHook(() =>
+      useTextBuffer({ initialText: 'hello', viewport }),
+    );
+    const failure = new Error('Disk full');
+    const feedback = vi
+      .spyOn(coreEvents, 'emitFeedback')
+      .mockImplementation(() => {});
+    const write = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    await result.current.openInExternalEditor();
+
+    expect(feedback).toHaveBeenCalledWith('error', failure.message, failure);
+    expect(fs.existsSync(path.dirname(String(write.mock.calls[0][0])))).toBe(
+      false,
+    );
   });
 
   // More tests would be needed for:

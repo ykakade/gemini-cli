@@ -430,47 +430,54 @@ export class WindowsSandboxManager implements SandboxManager {
       path.join(os.tmpdir(), 'gemini-cli-sandbox-'),
     );
 
-    const forbiddenManifestPath = path.join(tempDir, 'forbidden.txt');
-    await fs.promises.writeFile(
-      forbiddenManifestPath,
-      Array.from(forbiddenManifest).join('\n'),
-    );
-
-    const allowedManifestPath = path.join(tempDir, 'allowed.txt');
-    await fs.promises.writeFile(
-      allowedManifestPath,
-      Array.from(allowedManifest).join('\n'),
-    );
-
-    // 6. Construct the helper command
-    const program = this.helperPath;
-
-    const finalArgs = [
-      networkAccess ? '1' : '0',
-      req.cwd,
-      '--forbidden-manifest',
-      forbiddenManifestPath,
-      '--allowed-manifest',
-      allowedManifestPath,
-      command,
-      ...args,
-    ];
-
-    const finalEnv = { ...sanitizedEnv };
-
-    return {
-      program,
-      args: finalArgs,
-      env: finalEnv,
-      cwd: req.cwd,
-      cleanup: () => {
-        try {
-          fs.rmSync(tempDir, { recursive: true, force: true });
-        } catch {
-          // Ignore errors
-        }
-      },
+    const cleanup = () => {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch {
+        // Best effort: preserve the original error if setup failed.
+      }
     };
+
+    try {
+      const forbiddenManifestPath = path.join(tempDir, 'forbidden.txt');
+      await fs.promises.writeFile(
+        forbiddenManifestPath,
+        Array.from(forbiddenManifest).join('\n'),
+      );
+
+      const allowedManifestPath = path.join(tempDir, 'allowed.txt');
+      await fs.promises.writeFile(
+        allowedManifestPath,
+        Array.from(allowedManifest).join('\n'),
+      );
+
+      // 6. Construct the helper command
+      const program = this.helperPath;
+
+      const finalArgs = [
+        networkAccess ? '1' : '0',
+        req.cwd,
+        '--forbidden-manifest',
+        forbiddenManifestPath,
+        '--allowed-manifest',
+        allowedManifestPath,
+        command,
+        ...args,
+      ];
+
+      const finalEnv = { ...sanitizedEnv };
+
+      return {
+        program,
+        args: finalArgs,
+        env: finalEnv,
+        cwd: req.cwd,
+        cleanup,
+      };
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
   }
 
   private isSystemDirectory(resolvedPath: string): boolean {

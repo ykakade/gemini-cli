@@ -295,6 +295,49 @@ describe('modifyWithEditor', () => {
     );
   });
 
+  it('removes the empty diff directory when setting permissions fails', async () => {
+    const failure = new Error('Permission denied');
+    const chmod = vi.spyOn(fs, 'chmodSync').mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    await expect(
+      modifyWithEditor(
+        mockParams,
+        mockModifyContext,
+        DEFAULT_GUI_EDITOR,
+        abortSignal,
+      ),
+    ).rejects.toBe(failure);
+
+    expect(fs.existsSync(chmod.mock.calls[0][0])).toBe(false);
+  });
+
+  it('removes the partial diff when writing the proposed content fails', async () => {
+    const failure = new Error('Disk full');
+    const originalWrite = fs.writeFileSync;
+    const write = vi
+      .spyOn(fs, 'writeFileSync')
+      .mockImplementationOnce(originalWrite)
+      .mockImplementationOnce(() => {
+        throw failure;
+      });
+
+    await expect(
+      modifyWithEditor(
+        mockParams,
+        mockModifyContext,
+        DEFAULT_GUI_EDITOR,
+        abortSignal,
+      ),
+    ).rejects.toBe(failure);
+
+    expect(mockOpenDiff).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.dirname(String(write.mock.calls[0][0])))).toBe(
+      false,
+    );
+  });
+
   it('should clean up temp files even if editor fails', async () => {
     const editorError = new Error('Editor failed to open');
     mockOpenDiff.mockRejectedValue(editorError);
@@ -324,10 +367,10 @@ describe('modifyWithEditor', () => {
     const consoleErrorSpy = vi
       .spyOn(debugLogger, 'error')
       .mockImplementation(() => {});
-    vi.spyOn(fs, 'unlinkSync').mockImplementation(() => {
-      throw new Error('Failed to delete file');
-    });
-    vi.spyOn(fs, 'rmdirSync').mockImplementation(() => {
+    // Keep the deliberately unremoved diff inside the test fixture.
+    const diffDir = await fsp.mkdtemp(path.join(testProjectDir, 'diff-'));
+    vi.spyOn(fs, 'mkdtempSync').mockReturnValueOnce(diffDir);
+    vi.spyOn(fs, 'rmSync').mockImplementationOnce(() => {
       throw new Error('Failed to delete directory');
     });
 
@@ -338,10 +381,6 @@ describe('modifyWithEditor', () => {
       abortSignal,
     );
 
-    expect(consoleErrorSpy).toHaveBeenCalledTimes(3);
-    expect(consoleErrorSpy).toHaveBeenCalledWith(
-      expect.stringContaining('Error deleting temp diff file:'),
-    );
     expect(consoleErrorSpy).toHaveBeenCalledWith(
       expect.stringContaining('Error deleting temp diff directory:'),
     );

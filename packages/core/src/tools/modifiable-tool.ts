@@ -60,14 +60,11 @@ export function isModifiableDeclarativeTool(
 }
 
 function createTempFilesForModify(
+  diffDir: string,
   currentContent: string,
   proposedContent: string,
   file_path: string,
-): { oldPath: string; newPath: string; dirPath: string } {
-  const diffDir = fs.mkdtempSync(
-    path.join(os.tmpdir(), 'gemini-cli-tool-modify-'),
-  );
-
+): { oldPath: string; newPath: string } {
   try {
     fs.chmodSync(diffDir, 0o700);
   } catch (e) {
@@ -99,7 +96,7 @@ function createTempFilesForModify(
     mode: 0o600,
   });
 
-  return { oldPath: tempOldPath, newPath: tempNewPath, dirPath: diffDir };
+  return { oldPath: tempOldPath, newPath: tempNewPath };
 }
 
 function getUpdatedParams<ToolParams>(
@@ -142,30 +139,6 @@ function getUpdatedParams<ToolParams>(
   return { updatedParams, updatedDiff };
 }
 
-function deleteTempFiles(
-  oldPath: string,
-  newPath: string,
-  dirPath: string,
-): void {
-  try {
-    fs.unlinkSync(oldPath);
-  } catch {
-    debugLogger.error(`Error deleting temp diff file: ${oldPath}`);
-  }
-
-  try {
-    fs.unlinkSync(newPath);
-  } catch {
-    debugLogger.error(`Error deleting temp diff file: ${newPath}`);
-  }
-
-  try {
-    fs.rmdirSync(dirPath);
-  } catch {
-    debugLogger.error(`Error deleting temp diff directory: ${dirPath}`);
-  }
-}
-
 /**
  * Triggers an external editor for the user to modify the proposed content,
  * and returns the updated tool parameters and the diff after the user has modified the proposed content.
@@ -190,13 +163,18 @@ export async function modifyWithEditor<ToolParams>(
     ? (overrides.proposedContent ?? '')
     : await modifyContext.getProposedContent(originalParams);
 
-  const { oldPath, newPath, dirPath } = createTempFilesForModify(
-    currentContent ?? '',
-    proposedContent ?? '',
-    modifyContext.getFilePath(originalParams),
+  const diffDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'gemini-cli-tool-modify-'),
   );
 
   try {
+    const { oldPath, newPath } = createTempFilesForModify(
+      diffDir,
+      currentContent ?? '',
+      proposedContent ?? '',
+      modifyContext.getFilePath(originalParams),
+    );
+
     await openDiff(oldPath, newPath, editorType);
     const result = getUpdatedParams(
       oldPath,
@@ -207,6 +185,10 @@ export async function modifyWithEditor<ToolParams>(
 
     return result;
   } finally {
-    deleteTempFiles(oldPath, newPath, dirPath);
+    try {
+      fs.rmSync(diffDir, { recursive: true, force: true });
+    } catch {
+      debugLogger.error(`Error deleting temp diff directory: ${diffDir}`);
+    }
   }
 }

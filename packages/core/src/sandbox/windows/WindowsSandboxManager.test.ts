@@ -535,6 +535,28 @@ describe('WindowsSandboxManager', () => {
     expect(result.args[7]).toBe(filePath);
   });
 
+  it('removes the manifest directory when the second write fails', async () => {
+    const failure = new Error('Disk full');
+    const originalWrite = fs.promises.writeFile;
+    const write = vi
+      .spyOn(fs.promises, 'writeFile')
+      .mockImplementationOnce(originalWrite)
+      .mockRejectedValueOnce(failure);
+
+    await expect(
+      manager.prepareCommand({
+        command: 'test',
+        args: [],
+        cwd: testCwd,
+        env: {},
+      }),
+    ).rejects.toBe(failure);
+
+    expect(fs.existsSync(path.dirname(String(write.mock.calls[0][0])))).toBe(
+      false,
+    );
+  });
+
   it('should return a cleanup function that deletes the temporary manifest directory', async () => {
     const req: SandboxRequest = {
       command: 'test',
