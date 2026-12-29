@@ -8,6 +8,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ApiError, type GenerateContentResponse } from '@google/genai';
 import type { ContentGenerator } from '../core/contentGenerator.js';
 import { GeminiChat, StreamEventType, type StreamEvent } from './geminiChat.js';
+import { GeminiEventType, Turn } from './turn.js';
 import type { Config } from '../config/config.js';
 import { setSimulate429 } from '../utils/testUtils.js';
 import { HookSystem } from '../hooks/hookSystem.js';
@@ -224,6 +225,59 @@ describe('GeminiChat Network Retries', () => {
         error_type: 'SERVER_ERROR',
       }),
     );
+  });
+
+  it('should only request the tool calls that are in history after a mid-stream retry', async () => {
+    const toolCallResponse = (id: string) => {
+      const functionCall = {
+        id,
+        name: 'run_shell_command',
+        args: { command: 'npm publish' },
+      };
+      return {
+        candidates: [
+          { content: { parts: [{ functionCall }] }, finishReason: 'STOP' },
+        ],
+        functionCalls: [functionCall],
+      } as unknown as GenerateContentResponse;
+    };
+
+    vi.mocked(mockContentGenerator.generateContentStream)
+      .mockImplementationOnce(async () =>
+        (async function* () {
+          yield toolCallResponse('abandoned');
+          throw new ApiError({ message: 'Service Unavailable', status: 503 });
+        })(),
+      )
+      .mockImplementationOnce(async () =>
+        (async function* () {
+          yield toolCallResponse('completed');
+        })(),
+      );
+
+    const turn = new Turn(chat, 'prompt-id-retry-tool-call');
+    const requestedCallIds: string[] = [];
+    let retryCount = 0;
+    for await (const event of turn.run(
+      { model: 'test-model' },
+      'publish the package',
+      new AbortController().signal,
+    )) {
+      if (event.type === GeminiEventType.ToolCallRequest) {
+        requestedCallIds.push(event.value.callId);
+      } else if (event.type === GeminiEventType.Retry) {
+        retryCount++;
+      }
+    }
+
+    const historyCallIds = chat
+      .getHistory()
+      .flatMap((content) => content.parts ?? [])
+      .flatMap((part) => part.functionCall?.id ?? []);
+
+    expect(retryCount).toBe(1);
+    expect(historyCallIds).toEqual(['run_shell_command__completed']);
+    expect(requestedCallIds).toEqual(historyCallIds);
   });
 
   it('should retry on generic network error if retryFetchErrors is true', async () => {

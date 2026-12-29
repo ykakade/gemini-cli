@@ -790,10 +790,6 @@ describe('Turn', () => {
           value: 'Partial text from abandoned attempt',
           traceId: undefined,
         },
-        {
-          type: GeminiEventType.ToolCallRequest,
-          value: expect.objectContaining({ name: 'abandoned_tool' }),
-        },
         { type: GeminiEventType.Retry },
         {
           type: GeminiEventType.Content,
@@ -810,6 +806,163 @@ describe('Turn', () => {
       expect(turn.pendingToolCalls).toHaveLength(0);
       // Turn.getDebugResponses() must only contain the response from the retried attempt
       expect(turn.getDebugResponses()).toHaveLength(1);
+    });
+
+    describe('streamed tool calls', () => {
+      const toolCallChunk = (name: string, finishReason?: string) => ({
+        type: StreamEventType.CHUNK,
+        value: {
+          candidates: [{ content: { parts: [] }, finishReason }],
+          functionCalls: [{ id: `${name}_id`, name, args: {} }],
+        } as unknown as GenerateContentResponse,
+      });
+
+      const runTurn = async (
+        stream: AsyncGenerator<unknown>,
+        signal = new AbortController().signal,
+      ) => {
+        mockSendMessageStream.mockResolvedValue(stream);
+        const events = [];
+        for await (const event of turn.run(
+          { model: 'gemini' },
+          [{ text: 'Hi' }],
+          signal,
+        )) {
+          events.push(event);
+        }
+        return events;
+      };
+
+      it('should only emit the tool calls of the attempt that completed', async () => {
+        const events = await runTurn(
+          (async function* () {
+            yield toolCallChunk('first', 'STOP');
+            yield { type: StreamEventType.RETRY };
+            yield toolCallChunk('second');
+            yield { type: StreamEventType.RETRY };
+            yield toolCallChunk('third', 'STOP');
+          })(),
+        );
+
+        expect(events).toEqual([
+          { type: GeminiEventType.Retry },
+          { type: GeminiEventType.Retry },
+          {
+            type: GeminiEventType.ToolCallRequest,
+            value: expect.objectContaining({ callId: 'third__third_id' }),
+          },
+          {
+            type: GeminiEventType.Finished,
+            value: { reason: 'STOP', usageMetadata: undefined },
+          },
+        ]);
+        expect(turn.pendingToolCalls.map((call) => call.name)).toEqual([
+          'third',
+        ]);
+      });
+
+      it('should emit tool calls only after the stream completes, and keep text live', async () => {
+        let streamCompleted = false;
+        mockSendMessageStream.mockResolvedValue(
+          (async function* () {
+            yield toolCallChunk('tool1');
+            yield {
+              type: StreamEventType.CHUNK,
+              value: {
+                candidates: [{ content: { parts: [{ text: 'Working' }] } }],
+              },
+            };
+            streamCompleted = true;
+          })(),
+        );
+
+        const seen = [];
+        for await (const event of turn.run(
+          { model: 'gemini' },
+          [],
+          new AbortController().signal,
+        )) {
+          if (!streamCompleted) {
+            expect(turn.pendingToolCalls).toEqual([]);
+          }
+          seen.push({ type: event.type, streamCompleted });
+        }
+
+        expect(seen).toEqual([
+          { type: GeminiEventType.Content, streamCompleted: false },
+          { type: GeminiEventType.ToolCallRequest, streamCompleted: true },
+        ]);
+      });
+
+      it.each([
+        {
+          description: 'an API error',
+          error: new Error('stream failed'),
+          expectedType: GeminiEventType.Error,
+        },
+        {
+          description: 'an invalid stream',
+          error: new InvalidStreamError('invalid', 'NO_FINISH_REASON'),
+          expectedType: GeminiEventType.InvalidStream,
+        },
+      ])(
+        'should drop them when the stream ends with $description',
+        async ({ error, expectedType }) => {
+          const events = await runTurn(
+            (async function* () {
+              yield toolCallChunk('abandoned');
+              throw error;
+            })(),
+          );
+
+          expect(events.map((event) => event.type)).toEqual([expectedType]);
+          expect(turn.pendingToolCalls).toEqual([]);
+        },
+      );
+
+      it.each([
+        {
+          streamEventType: StreamEventType.AGENT_EXECUTION_STOPPED,
+          expectedType: GeminiEventType.AgentExecutionStopped,
+        },
+        {
+          streamEventType: StreamEventType.AGENT_EXECUTION_BLOCKED,
+          expectedType: GeminiEventType.AgentExecutionBlocked,
+        },
+      ])(
+        'should drop them on $streamEventType',
+        async ({ streamEventType, expectedType }) => {
+          const events = await runTurn(
+            (async function* () {
+              yield toolCallChunk('abandoned');
+              yield { type: streamEventType, reason: 'hook' };
+            })(),
+          );
+
+          expect(events).toEqual([
+            { type: expectedType, value: { reason: 'hook' } },
+          ]);
+          expect(turn.pendingToolCalls).toEqual([]);
+        },
+      );
+
+      it.each([true, false])(
+        'should drop calls on cancellation (another chunk: %s)',
+        async (moreChunks) => {
+          const controller = new AbortController();
+          const events = await runTurn(
+            (async function* () {
+              yield toolCallChunk('abandoned');
+              controller.abort();
+              if (moreChunks) yield toolCallChunk('late');
+            })(),
+            controller.signal,
+          );
+
+          expect(events).toEqual([{ type: GeminiEventType.UserCancelled }]);
+          expect(turn.pendingToolCalls).toEqual([]);
+        },
+      );
     });
 
     it.each([

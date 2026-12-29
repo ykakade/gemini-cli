@@ -291,6 +291,10 @@ export class Turn {
         apiHistoryOverride,
       );
 
+      // GeminiChat only records a model turn when its stream completes.
+      // Keep tool requests and their trailing events local to this attempt
+      // so consumers cannot execute a call that is missing from history.
+      const heldEvents: ServerGeminiStreamEvent[] = [];
       for await (const streamEvent of responseStream) {
         if (signal?.aborted) {
           yield { type: GeminiEventType.UserCancelled };
@@ -302,6 +306,7 @@ export class Turn {
           this.debugResponses = [];
           this.cachedResponseText = undefined;
           this.pendingToolCalls.length = 0;
+          heldEvents.length = 0;
           this.pendingCitations.clear();
           this.finishReason = undefined;
           this.hasLoggedRagTrace = false;
@@ -318,6 +323,7 @@ export class Turn {
         }
 
         if (streamEvent.type === 'agent_execution_blocked') {
+          heldEvents.length = 0;
           yield {
             type: GeminiEventType.AgentExecutionBlocked,
             value: { reason: streamEvent.reason },
@@ -386,10 +392,7 @@ export class Turn {
         // Handle function calls (requesting tool execution)
         const functionCalls = resp.functionCalls ?? [];
         for (const fnCall of functionCalls) {
-          const event = this.handlePendingFunctionCall(fnCall, traceId);
-          if (event) {
-            yield event;
-          }
+          heldEvents.push(this.createToolCallRequest(fnCall, traceId));
         }
 
         for (const citation of getCitations(resp)) {
@@ -401,23 +404,40 @@ export class Turn {
 
         // This is the key change: Only yield 'Finished' if there is a finishReason.
         if (finishReason) {
+          const finalEvents: ServerGeminiStreamEvent[] = [];
           if (this.pendingCitations.size > 0) {
-            yield {
+            finalEvents.push({
               type: GeminiEventType.Citation,
               value: `Citations:\n${[...this.pendingCitations].sort().join('\n')}`,
-            };
+            });
             this.pendingCitations.clear();
           }
 
           this.finishReason = finishReason;
-          yield {
+          finalEvents.push({
             type: GeminiEventType.Finished,
             value: {
               reason: finishReason,
               usageMetadata: resp.usageMetadata,
             },
-          };
+          });
+          if (heldEvents.length) {
+            heldEvents.push(...finalEvents);
+          } else {
+            yield* finalEvents;
+          }
         }
+      }
+
+      for (const event of heldEvents) {
+        if (signal.aborted) {
+          yield { type: GeminiEventType.UserCancelled };
+          return;
+        }
+        if (event.type === GeminiEventType.ToolCallRequest) {
+          this.pendingToolCalls.push(event.value);
+        }
+        yield event;
       }
     } catch (e) {
       if (signal.aborted) {
@@ -470,10 +490,10 @@ export class Turn {
     }
   }
 
-  private handlePendingFunctionCall(
+  private createToolCallRequest(
     fnCall: FunctionCall,
     traceId?: string,
-  ): ServerGeminiStreamEvent | null {
+  ): ServerGeminiToolCallRequestEvent {
     const name = fnCall.name?.trim() || 'generic_tool';
     // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion
     const args = (fnCall.args as Record<string, unknown>) || {};
@@ -521,9 +541,6 @@ export class Turn {
       traceId,
     };
 
-    this.pendingToolCalls.push(toolCallRequest);
-
-    // Yield a request for the tool call, not the pending/confirming status
     return { type: GeminiEventType.ToolCallRequest, value: toolCallRequest };
   }
 
