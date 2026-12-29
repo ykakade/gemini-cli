@@ -1427,6 +1427,11 @@ function getFuzzyMatchFeedback(editData: CalculatedEdit): string | null {
   return null;
 }
 
+// Keep operator boundaries so e.g. two separate comparisons cannot match a shift.
+function comparisonOperators(text: string): string {
+  return text.match(/[<>=!]+/g)?.join(' ') ?? '';
+}
+
 async function calculateFuzzyReplacement(
   config: Config,
   context: ReplacementContext,
@@ -1466,6 +1471,8 @@ async function calculateFuzzyReplacement(
   const candidates: Array<{ index: number; score: number }> = [];
   const searchBlock = searchLines.join('\n');
 
+  const searchOperators = comparisonOperators(searchBlock);
+
   // Sliding window
   for (let i = 0; i <= sourceLines.length - N; i++) {
     const windowLines = sourceLines.slice(i, i + N);
@@ -1477,6 +1484,11 @@ async function calculateFuzzyReplacement(
       lengthDiff / searchBlock.length >
       FUZZY_MATCH_THRESHOLD / WHITESPACE_PENALTY_FACTOR
     ) {
+      continue;
+    }
+
+    // Even a one-character mismatch can invert a condition in a long block.
+    if (comparisonOperators(windowText) !== searchOperators) {
       continue;
     }
 

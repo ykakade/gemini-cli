@@ -412,6 +412,50 @@ describe('EditTool', () => {
       expect(result.newContent).toBe(newString);
     });
 
+    it.each([
+      ['>=', '<='],
+      ['<', '<='],
+      ['==', '!='],
+      ['!==', '==='],
+    ])('rejects a fuzzy match of %s for %s', async (actual, requested) => {
+      const block = (operator: string) =>
+        `    if balance ${operator} limit:\n        return True`;
+      const content = `def check(balance, limit):\n${block(actual)}\n    return False\n`;
+
+      const result = await calculateReplacement(mockConfig, {
+        params: {
+          file_path: 'auth.py',
+          old_string: block(requested),
+          new_string: block('<'),
+        },
+        currentContent: content,
+        abortSignal,
+      });
+
+      expect(result.occurrences).toBe(0);
+      expect(result.newContent).toBe(content);
+    });
+
+    it('only edits fuzzy candidates with matching comparison operators', async () => {
+      const content =
+        'if (balance >= limit) return [true, balance];\nif (balance <= limit) return [true, balance];';
+      const result = await calculateReplacement(mockConfig, {
+        params: {
+          file_path: 'check.ts',
+          old_string: 'if (balance <= limit) return [true balance];',
+          new_string: 'if (balance < limit) return [true, balance];',
+        },
+        currentContent: content,
+        abortSignal,
+      });
+
+      expect(result.strategy).toBe('fuzzy');
+      expect(result.occurrences).toBe(1);
+      expect(result.newContent).toBe(
+        'if (balance >= limit) return [true, balance];\nif (balance < limit) return [true, balance];',
+      );
+    });
+
     it('should NOT perform a fuzzy replacement when similarity is below threshold', async () => {
       const content =
         'const myConfig = {\n  enableFeature: true,\n  retries: 3\n};';
