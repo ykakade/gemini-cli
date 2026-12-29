@@ -78,6 +78,61 @@ describe('<MarkdownDisplay />', () => {
       unmount();
     });
 
+    it.each(['c++', 'c#', 'objective-c', 'shell-session'])(
+      'keeps prose outside code blocks tagged with %s',
+      async (language) => {
+        const text = ['```' + language, 'sample', '```', 'After'].join(eol);
+        const { lastFrame, unmount } = await renderWithProviders(
+          <MarkdownDisplay {...baseProps} text={text} />,
+        );
+        const frame = lastFrame();
+        expect(frame).toContain('1 sample');
+        expect(frame).not.toContain(language);
+        expect(frame).toMatch(/^After$/m);
+        unmount();
+      },
+    );
+
+    it.each(['```', '~~~~'])(
+      'only closes a %s block on a matching bare fence',
+      async (fence) => {
+        const text = [
+          fence + 'text',
+          'before',
+          fence + 'javascript',
+          fence.slice(1),
+          fence.startsWith('~') ? '```' : '~~~',
+          'after',
+          fence + fence + ' \t',
+          'Prose',
+        ].join(eol);
+        const { lastFrame, unmount } = await renderWithProviders(
+          <MarkdownDisplay {...baseProps} text={text} />,
+        );
+        const frame = lastFrame();
+        expect(frame).toContain('2 ' + fence + 'javascript');
+        expect(frame).toContain('5 after');
+        expect(frame).toMatch(/^Prose$/m);
+        unmount();
+      },
+    );
+
+    it('renders a table before an immediately following code block', async () => {
+      const text = [
+        '| Item | Size |',
+        '| --- | --- |',
+        '| First | 1 |',
+        '```text',
+        'Second',
+        '```',
+      ].join(eol);
+      const { lastFrame, unmount } = await renderWithProviders(
+        <MarkdownDisplay {...baseProps} text={text} />,
+      );
+      expect(lastFrame()).toMatch(/First[\s\S]*1 Second/);
+      unmount();
+    });
+
     it('handles unclosed (pending) code blocks', async () => {
       const text = '```typescript\nlet y = 2;'.replace(/\n/g, eol);
       const { lastFrame, unmount } = await renderWithProviders(

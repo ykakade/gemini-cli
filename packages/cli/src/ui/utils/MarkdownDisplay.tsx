@@ -61,7 +61,8 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
 
   const lines = text.split(/\r?\n/);
   const headerRegex = /^ *(#{1,4}) +(.*)/;
-  const codeFenceRegex = /^ *(`{3,}|~{3,}) *(\w*?) *$/;
+  const openingFenceRegex = /^ *(`{3,}|~{3,})[ \t]*([\w.+#-]*)$/;
+  const closingFenceRegex = /^ *(`{3,}|~{3,})[ \t]*$/;
   const ulItemRegex = /^([ \t]*)([-*+]) +(.*)/;
   const olItemRegex = /^([ \t]*)(\d+)\. +(.*)/;
   const hrRegex = /^ *([-*_] *){3,} *$/;
@@ -85,16 +86,28 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
     }
   }
 
+  function flushTable() {
+    if (tableHeaders.length > 0 && tableRows.length > 0) {
+      addContentBlock(
+        <RenderTable
+          key={`table-${contentBlocks.length}`}
+          headers={tableHeaders}
+          rows={tableRows}
+          terminalWidth={terminalWidth}
+        />,
+      );
+    }
+    inTable = false;
+    tableRows = [];
+    tableHeaders = [];
+  }
+
   lines.forEach((line, index) => {
     const key = `line-${index}`;
 
     if (inCodeBlock) {
-      const fenceMatch = line.match(codeFenceRegex);
-      if (
-        fenceMatch &&
-        fenceMatch[1].startsWith(codeBlockFence[0]) &&
-        fenceMatch[1].length >= codeBlockFence.length
-      ) {
+      const fenceMatch = line.match(closingFenceRegex);
+      if (fenceMatch?.[1].startsWith(codeBlockFence)) {
         addContentBlock(
           <RenderCodeBlock
             key={key}
@@ -117,7 +130,7 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
       return;
     }
 
-    const codeFenceMatch = line.match(codeFenceRegex);
+    const codeFenceMatch = line.trimEnd().match(openingFenceRegex);
     const headerMatch = line.match(headerRegex);
     const ulMatch = line.match(ulItemRegex);
     const olMatch = line.match(olItemRegex);
@@ -126,6 +139,9 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
     const tableSeparatorMatch = line.match(tableSeparatorRegex);
 
     if (codeFenceMatch) {
+      if (inTable) {
+        flushTable();
+      }
       inCodeBlock = true;
       codeBlockFence = codeFenceMatch[1];
       codeBlockLang = codeFenceMatch[2] || null;
@@ -162,20 +178,7 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
       }
       tableRows.push(cells);
     } else if (inTable && !tableRowMatch) {
-      // End of table
-      if (tableHeaders.length > 0 && tableRows.length > 0) {
-        addContentBlock(
-          <RenderTable
-            key={`table-${contentBlocks.length}`}
-            headers={tableHeaders}
-            rows={tableRows}
-            terminalWidth={terminalWidth}
-          />,
-        );
-      }
-      inTable = false;
-      tableRows = [];
-      tableHeaders = [];
+      flushTable();
 
       // Process current line as normal
       if (line.trim().length > 0) {
@@ -299,16 +302,8 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
     );
   }
 
-  // Handle table at end of content
-  if (inTable && tableHeaders.length > 0 && tableRows.length > 0) {
-    addContentBlock(
-      <RenderTable
-        key={`table-${contentBlocks.length}`}
-        headers={tableHeaders}
-        rows={tableRows}
-        terminalWidth={terminalWidth}
-      />,
-    );
+  if (inTable) {
+    flushTable();
   }
 
   return <>{contentBlocks}</>;
