@@ -245,7 +245,8 @@ redaction or PII filtering.
 ### `SessionStart`
 
 Fires on application startup, resuming a session, or after a `/clear` command.
-Used for loading initial context.
+In ACP mode, fires for each session that the client creates (`startup`) or loads
+(`resume`). Used for loading initial context.
 
 - **Input fields**:
   - `source`: (`"startup" | "resume" | "clear"`)
@@ -253,6 +254,7 @@ Used for loading initial context.
   - `hookSpecificOutput.additionalContext`: (`string`)
     - **Interactive**: Injected as the first turn in history.
     - **Non-interactive**: Prepended to the user's prompt.
+    - **[ACP mode](../cli/acp-mode.md)**: Added to the session's history.
   - `systemMessage`: Shown at the start of the session.
 - **Advisory only**: `continue` and `decision` fields are **ignored**. Startup
   is never blocked.

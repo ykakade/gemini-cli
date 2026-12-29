@@ -38,6 +38,7 @@ import {
   MessageBusType,
   PolicyDecision,
   type ToolConfirmationRequest,
+  type ToolCallConfirmationDetails,
   resolveAtCommandPath,
   type ResolvedAtCommandPath,
   tokenLimit,
@@ -258,6 +259,13 @@ export class Session {
     await this.sendUpdate({
       sessionUpdate: 'available_commands_update',
       availableCommands,
+    });
+  }
+
+  async sendSystemMessage(text: string): Promise<void> {
+    await this.sendUpdate({
+      sessionUpdate: 'agent_thought_chunk',
+      content: { type: 'text', text },
     });
   }
 
@@ -700,6 +708,19 @@ export class Session {
     await this.connection.sessionUpdate(params);
   }
 
+  /**
+   * Fires the Notification hook before the client is asked for permission. ACP
+   * requests permission itself instead of going through the core scheduler,
+   * which fires this hook for the other modes.
+   */
+  private async notifyPermissionRequest(
+    details: ToolCallConfirmationDetails,
+  ): Promise<void> {
+    await this.context.config
+      .getHookSystem()
+      ?.fireToolNotificationEvent(details);
+  }
+
   private async runTool(
     abortSignal: AbortSignal,
     promptId: string,
@@ -769,6 +790,14 @@ export class Session {
         await invocation.shouldConfirmExecute(abortSignal);
 
       if (confirmationDetails) {
+        await this.notifyPermissionRequest(confirmationDetails);
+        if (abortSignal.aborted) {
+          // Cancelled while the hook ran, so don't open a stale prompt.
+          return errorResponse(
+            new Error(`Tool "${fc.name}" was canceled by the user.`),
+          );
+        }
+
         const content: acp.ToolCallContent[] = [];
 
         if (confirmationDetails.type === 'edit') {
@@ -1163,6 +1192,17 @@ export class Session {
           const stats = await fs.stat(absolutePath);
           if (stats.isFile()) {
             const syntheticCallId = `resolve-prompt-${pathName}-${randomUUID()}`;
+            const title = `Allow access to absolute path: ${pathName}`;
+            const promptText = `The Agent needs access to read an attached file outside your workspace: ${pathName}`;
+
+            await this.notifyPermissionRequest({
+              type: 'info',
+              title,
+              prompt: promptText,
+              onConfirm: async () => {},
+            });
+            abortSignal.throwIfAborted();
+
             const params = {
               sessionId: this.id,
               options: [
@@ -1180,13 +1220,13 @@ export class Session {
               toolCall: {
                 toolCallId: syntheticCallId,
                 status: 'pending',
-                title: `Allow access to absolute path: ${pathName}`,
+                title,
                 content: [
                   {
                     type: 'content',
                     content: {
                       type: 'text',
-                      text: `The Agent needs access to read an attached file outside your workspace: ${pathName}`,
+                      text: promptText,
                     },
                   },
                 ],
@@ -1223,6 +1263,9 @@ export class Session {
             }
           }
         } catch (error) {
+          if (abortSignal.aborted) {
+            throw error;
+          }
           this.debug(
             `Failed to request permission for absolute attachment ${pathName}: ${getErrorMessage(error)}`,
           );

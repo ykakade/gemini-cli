@@ -30,6 +30,8 @@ import {
   MessageBusType,
   type ToolConfirmationRequest,
   DiscoveredMCPTool,
+  type HookSystem,
+  resolveAtCommandPath,
 } from '@google/gemini-cli-core';
 import type { LoadedSettings } from '../config/settings.js';
 import { type Part, FinishReason } from '@google/genai';
@@ -58,6 +60,7 @@ vi.mock(
       ReadManyFilesTool: vi.fn(),
       logToolCall: vi.fn(),
       processSingleFileContent: vi.fn(),
+      resolveAtCommandPath: vi.fn(actual.resolveAtCommandPath),
     };
   },
 );
@@ -137,6 +140,7 @@ describe('Session', () => {
       getTargetDir: vi.fn().mockReturnValue('/tmp'),
       getEnableRecursiveFileSearch: vi.fn().mockReturnValue(false),
       getDebugMode: vi.fn().mockReturnValue(false),
+      getHookSystem: vi.fn().mockReturnValue(undefined),
       getMessageBus: vi.fn().mockReturnValue(mockMessageBus),
       setApprovalMode: vi.fn(),
       setModel: vi.fn(),
@@ -652,6 +656,164 @@ describe('Session', () => {
 
     expect(mockConnection.requestPermission).toHaveBeenCalled();
     expect(confirmationDetails.onConfirm).toHaveBeenCalled();
+  });
+
+  describe('Notification hook', () => {
+    const fireToolNotificationEvent = vi.fn();
+
+    beforeEach(() => {
+      fireToolNotificationEvent.mockReset().mockResolvedValue(undefined);
+      mockConfig.getHookSystem.mockReturnValue({
+        fireToolNotificationEvent,
+      } as unknown as HookSystem);
+      mockConnection.requestPermission.mockResolvedValue({
+        outcome: { outcome: 'selected', optionId: 'proceed_once' },
+      });
+    });
+
+    function mockToolCall(confirmationDetails: object | false) {
+      const execute = vi.fn().mockResolvedValue({ llmContent: 'Tool Result' });
+      mockTool.build.mockReturnValue({
+        getDescription: () => 'Test Tool',
+        toolLocations: () => [],
+        shouldConfirmExecute: vi.fn().mockResolvedValue(confirmationDetails),
+        execute,
+      });
+      mockSendMessageStream
+        .mockReturnValueOnce(
+          createMockStream([
+            {
+              type: GeminiEventType.ToolCallRequest,
+              value: {
+                callId: 'call-1',
+                name: 'test_tool',
+                args: {},
+                isClientInitiated: false,
+                prompt_id: 'prompt-1',
+              },
+            },
+          ]),
+        )
+        .mockReturnValueOnce(
+          createMockStream([{ type: GeminiEventType.Content, value: '' }]),
+        );
+      return execute;
+    }
+
+    const promptTool = () =>
+      session.prompt({
+        sessionId: 'session-1',
+        prompt: [{ type: 'text', text: 'Call tool' }],
+      });
+
+    it('should fire before requesting permission for a tool', async () => {
+      const details = {
+        type: 'exec',
+        title: 'Confirm Shell Command',
+        command: 'touch file',
+        rootCommand: 'touch',
+        onConfirm: vi.fn(),
+      };
+      const execute = mockToolCall(details);
+
+      await promptTool();
+
+      expect(fireToolNotificationEvent).toHaveBeenCalledExactlyOnceWith(
+        details,
+      );
+      expect(fireToolNotificationEvent).toHaveBeenCalledBefore(
+        mockConnection.requestPermission,
+      );
+      expect(execute).toHaveBeenCalledOnce();
+    });
+
+    it('should not fire when a tool needs no permission', async () => {
+      const execute = mockToolCall(false);
+
+      await promptTool();
+
+      expect(fireToolNotificationEvent).not.toHaveBeenCalled();
+      expect(execute).toHaveBeenCalledOnce();
+    });
+
+    it('should not request permission if the turn is cancelled while the hook runs', async () => {
+      const execute = mockToolCall({ type: 'info', onConfirm: vi.fn() });
+      fireToolNotificationEvent.mockImplementation(() =>
+        session.cancelPendingPrompt(),
+      );
+
+      await expect(promptTool()).resolves.toMatchObject({
+        stopReason: 'cancelled',
+      });
+
+      expect(mockConnection.requestPermission).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+    describe('for an attached file outside the workspace', () => {
+      const outsidePath = '/outside/notes.txt';
+
+      beforeEach(() => {
+        (path.resolve as unknown as Mock).mockImplementation(
+          (...segments: string[]) => segments[segments.length - 1],
+        );
+        vi.mocked(resolveAtCommandPath).mockResolvedValue({
+          status: 'unauthorized',
+          absolutePath: outsidePath,
+          error: 'Path not in workspace',
+        });
+        (fs.stat as unknown as Mock).mockResolvedValue({
+          isFile: () => true,
+          isDirectory: () => false,
+        });
+        mockConnection.requestPermission.mockResolvedValue({
+          outcome: { outcome: 'cancelled' },
+        });
+        mockSendMessageStream.mockReturnValue(
+          createMockStream([{ type: GeminiEventType.Content, value: '' }]),
+        );
+      });
+
+      const promptFile = () =>
+        session.prompt({
+          sessionId: 'session-1',
+          prompt: [
+            {
+              type: 'resource_link',
+              uri: `file://${outsidePath}`,
+              name: 'notes.txt',
+            },
+          ],
+        });
+
+      it('should fire before requesting permission', async () => {
+        await promptFile();
+
+        expect(fireToolNotificationEvent).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            type: 'info',
+            title: `Allow access to absolute path: ${outsidePath}`,
+            prompt: expect.stringContaining(outsidePath),
+          }),
+        );
+        expect(fireToolNotificationEvent).toHaveBeenCalledBefore(
+          mockConnection.requestPermission,
+        );
+      });
+
+      it('should not request permission if the turn is cancelled while the hook runs', async () => {
+        fireToolNotificationEvent.mockImplementation(() =>
+          session.cancelPendingPrompt(),
+        );
+
+        await expect(promptFile()).resolves.toEqual({
+          stopReason: 'cancelled',
+        });
+
+        expect(mockConnection.requestPermission).not.toHaveBeenCalled();
+        expect(mockSendMessageStream).not.toHaveBeenCalled();
+      });
+    });
   });
 
   it('should emit tool_call session update with status pending before requesting permission', async () => {

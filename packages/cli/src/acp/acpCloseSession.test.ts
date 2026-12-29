@@ -63,6 +63,7 @@ describe('ACP session/close support (Issue #30231)', () => {
         resumeChat: vi.fn().mockResolvedValue(undefined),
         getChat: vi.fn().mockReturnValue({}),
       }),
+      getHookSystem: vi.fn().mockReturnValue(undefined),
       getMessageBus: vi.fn().mockReturnValue({
         publish: vi.fn(),
         subscribe: vi.fn(),

@@ -13,6 +13,8 @@ import {
   convertSessionToClientHistory,
   createPolicyUpdater,
   Storage,
+  SessionStartSource,
+  type GeminiChat,
 } from '@google/gemini-cli-core';
 import * as acp from '@agentclientprotocol/sdk';
 import { randomUUID } from 'node:crypto';
@@ -171,6 +173,12 @@ export class AcpSessionManager {
         ? geminiClient.getChat()
         : await geminiClient.startChat();
 
+      const systemMessage = await this.fireSessionStart(
+        config,
+        chat,
+        SessionStartSource.Startup,
+      );
+
       session = new Session(
         sessionId,
         chat,
@@ -197,11 +205,7 @@ export class AcpSessionManager {
         },
       };
 
-      setTimeout(() => {
-        session?.sendAvailableCommands().catch((err) => {
-          debugLogger.error(`Error sending available commands: ${err}`);
-        });
-      }, 0);
+      this.sendDeferredUpdates(session, systemMessage);
 
       return response;
     } catch (error) {
@@ -280,9 +284,16 @@ export class AcpSessionManager {
         filePath: sessionPath,
       });
 
+      const chat = geminiClient.getChat();
+      const systemMessage = await this.fireSessionStart(
+        config,
+        chat,
+        SessionStartSource.Resume,
+      );
+
       session = new Session(
         sessionId,
-        geminiClient.getChat(),
+        chat,
         config,
         this.connection,
         this.settings,
@@ -313,11 +324,7 @@ export class AcpSessionManager {
         debugLogger.error(`Error streaming history: ${err}`);
       }
 
-      setTimeout(() => {
-        session?.sendAvailableCommands().catch((err) => {
-          debugLogger.error(`Error sending available commands: ${err}`);
-        });
-      }, 0);
+      this.sendDeferredUpdates(session, systemMessage);
 
       return response;
     } catch (error) {
@@ -339,6 +346,48 @@ export class AcpSessionManager {
       }
       throw error;
     }
+  }
+
+  /**
+   * Fires the SessionStart hook for a session and injects any context it returns
+   * into the session's history. Must run after `config.initialize()`, which
+   * loads the hook registry.
+   *
+   * @returns The hook's system message, if any, for display to the user.
+   */
+  private async fireSessionStart(
+    config: Config,
+    chat: GeminiChat,
+    source: SessionStartSource,
+  ): Promise<string | undefined> {
+    const result = await config.getHookSystem()?.fireSessionStartEvent(source);
+
+    const additionalContext = result?.getAdditionalContext();
+    if (additionalContext) {
+      chat.addHistory({
+        role: 'user',
+        parts: [{ text: `<hook_context>${additionalContext}</hook_context>` }],
+      });
+    }
+
+    return result?.systemMessage;
+  }
+
+  /**
+   * Sends the updates that must follow the session/new or session/load response,
+   * since the client may not know the session ID until it receives it.
+   */
+  private sendDeferredUpdates(session: Session, systemMessage?: string): void {
+    setTimeout(() => {
+      if (systemMessage) {
+        session.sendSystemMessage(systemMessage).catch((err) => {
+          debugLogger.error(`Error sending hook system message: ${err}`);
+        });
+      }
+      session.sendAvailableCommands().catch((err) => {
+        debugLogger.error(`Error sending available commands: ${err}`);
+      });
+    }, 0);
   }
 
   private async prepareSessionConfig(

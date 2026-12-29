@@ -99,6 +99,7 @@ describe('GeminiAgent Session Resume', () => {
         subscribe: vi.fn(),
         unsubscribe: vi.fn(),
       },
+      getHookSystem: vi.fn().mockReturnValue(undefined),
       getMessageBus: vi.fn().mockReturnValue({
         publish: vi.fn(),
         subscribe: vi.fn(),

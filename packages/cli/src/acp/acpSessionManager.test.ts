@@ -26,7 +26,9 @@ import {
   coreEvents,
   debugLogger,
   GEMINI_MODEL_ALIAS_AUTO,
+  type HookSystem,
   type MessageBus,
+  SessionStartSource,
   Storage,
 } from '@google/gemini-cli-core';
 import type { LoadedSettings } from '../config/settings.js';
@@ -82,6 +84,7 @@ describe('AcpSessionManager', () => {
         resumeChat: vi.fn().mockResolvedValue(undefined),
         getChat: vi.fn().mockReturnValue({}),
       }),
+      getHookSystem: vi.fn().mockReturnValue(undefined),
       getMessageBus: vi.fn().mockReturnValue({
         publish: vi.fn(),
         subscribe: vi.fn(),
@@ -765,6 +768,135 @@ describe('AcpSessionManager', () => {
 
     expect(mockConfig.dispose).toHaveBeenCalled();
     expect(manager.getSession(sessionId)).toBeUndefined();
+  });
+
+  describe('SessionStart hook', () => {
+    const fireSessionStartEvent = vi.fn();
+    const addHistory = vi.fn();
+    let tempDirs: string[];
+
+    beforeEach(() => {
+      tempDirs = [];
+      fireSessionStartEvent.mockReset().mockResolvedValue(undefined);
+      addHistory.mockReset();
+      const chat = { addHistory };
+      mockConfig.getHookSystem.mockReturnValue({
+        fireSessionStartEvent,
+      } as unknown as HookSystem);
+      mockConfig.getGeminiClient.mockReturnValue({
+        startChat: vi.fn().mockResolvedValue(chat),
+        resumeChat: vi.fn().mockResolvedValue(undefined),
+        getChat: vi.fn().mockReturnValue(chat),
+      } as unknown as ReturnType<Config['getGeminiClient']>);
+    });
+
+    afterEach(async () => {
+      await manager.dispose();
+      await Promise.all(
+        tempDirs.map((dir) => fs.rm(dir, { recursive: true, force: true })),
+      );
+    });
+
+    const newSession = () =>
+      manager.newSession({ cwd: '/tmp', mcpServers: [] }, {});
+
+    const loadSession = async () => {
+      const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'acp-hook-test-'));
+      tempDirs.push(cwd);
+      const sessionId = 'session-start-hook-test';
+      const storage = new Storage(cwd, sessionId);
+      await storage.initialize();
+      const projectTempDir = storage.getProjectTempDir();
+      tempDirs.push(projectTempDir);
+      const chatsDir = path.join(projectTempDir, 'chats');
+      await fs.mkdir(chatsDir, { recursive: true });
+      await fs.writeFile(
+        path.join(
+          chatsDir,
+          `session-2026-11-04-${sessionId.slice(0, 8)}.jsonl`,
+        ),
+        JSON.stringify({
+          sessionId,
+          projectHash: 'test-hash',
+          startTime: new Date().toISOString(),
+          lastUpdated: new Date().toISOString(),
+          kind: 'main',
+          messages: [{ id: 'msg-1', type: 'user', content: 'hello' }],
+        }) + '\n',
+      );
+      return manager.loadSession({ sessionId, cwd, mcpServers: [] }, {});
+    };
+
+    it('should fire with the startup source once config is initialized', async () => {
+      await newSession();
+
+      expect(fireSessionStartEvent).toHaveBeenCalledExactlyOnceWith(
+        SessionStartSource.Startup,
+      );
+      expect(mockConfig.initialize).toHaveBeenCalledBefore(
+        fireSessionStartEvent,
+      );
+      expect(addHistory).not.toHaveBeenCalled();
+    });
+
+    it('should fire with the resume source after the chat is resumed', async () => {
+      await loadSession();
+
+      expect(fireSessionStartEvent).toHaveBeenCalledExactlyOnceWith(
+        SessionStartSource.Resume,
+      );
+      expect(
+        vi.mocked(mockConfig.getGeminiClient().resumeChat),
+      ).toHaveBeenCalledBefore(fireSessionStartEvent);
+    });
+
+    it.each([
+      ['newSession', newSession],
+      ['loadSession', loadSession],
+    ])(
+      'should inject additionalContext into history on %s',
+      async (_name, open) => {
+        fireSessionStartEvent.mockResolvedValue({
+          getAdditionalContext: () => 'project notes',
+        });
+
+        await open();
+
+        expect(addHistory).toHaveBeenCalledExactlyOnceWith({
+          role: 'user',
+          parts: [{ text: '<hook_context>project notes</hook_context>' }],
+        });
+      },
+    );
+
+    it('should send systemMessage only after the session response', async () => {
+      fireSessionStartEvent.mockResolvedValue({
+        systemMessage: 'Welcome back',
+        getAdditionalContext: () => undefined,
+      });
+
+      const { sessionId } = await newSession();
+      expect(mockConnection.sessionUpdate).not.toHaveBeenCalled();
+
+      await vi.waitFor(() =>
+        expect(mockConnection.sessionUpdate).toHaveBeenCalledWith({
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_thought_chunk',
+            content: { type: 'text', text: 'Welcome back' },
+          },
+        }),
+      );
+      expect(addHistory).not.toHaveBeenCalled();
+    });
+
+    it('should not fire when authentication fails', async () => {
+      mockConfig.refreshAuth.mockRejectedValue(new Error('no auth'));
+
+      await expect(newSession()).rejects.toThrow();
+
+      expect(fireSessionStartEvent).not.toHaveBeenCalled();
+    });
   });
 
   describe('closeSession', () => {
