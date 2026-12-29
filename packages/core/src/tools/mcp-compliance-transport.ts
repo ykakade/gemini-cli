@@ -4,12 +4,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import type {
+  Transport,
+  TransportSendOptions,
+} from '@modelcontextprotocol/sdk/shared/transport.js';
 import type {
   JSONRPCMessage,
   JSONRPCResponse,
+  MessageExtraInfo,
 } from '@modelcontextprotocol/sdk/types.js';
 import { EventEmitter } from 'node:events';
+
+/**
+ * Every member of the SDK's `Transport`, with the optional ones made mandatory
+ * to declare. A wrapper that omits an optional member still satisfies
+ * `Transport`, and the SDK then silently skips the feature behind it. This type
+ * turns such an omission into a compile error, including for members that a
+ * future SDK version adds.
+ */
+type CompleteTransport = {
+  [K in keyof Required<Transport>]: Transport[K];
+};
 
 /**
  * A wrapper transport that intercepts messages from MCP servers and fixes
@@ -19,14 +34,20 @@ import { EventEmitter } from 'node:events';
  * `content` but miss `structuredContent` when the tool has an output schema.
  *
  * Fix: Parse the text content as JSON and populate `structuredContent` if it's missing.
+ *
+ * Everything else passes through unchanged, so that the wrapped transport
+ * behaves as if the SDK client were connected to it directly.
  */
-export class McpComplianceTransport extends EventEmitter implements Transport {
+export class McpComplianceTransport
+  extends EventEmitter
+  implements CompleteTransport
+{
   constructor(readonly transport: Transport) {
     super();
 
     // Forward messages from the underlying transport
-    this.transport.onmessage = (message) => {
-      this.handleMessage(message);
+    this.transport.onmessage = (message, extra) => {
+      this.handleMessage(message, extra);
     };
 
     this.transport.onclose = () => {
@@ -39,9 +60,25 @@ export class McpComplianceTransport extends EventEmitter implements Transport {
   }
 
   // Transport interface implementation
-  onclose?: () => void;
-  onerror?: (error: Error) => void;
-  onmessage?: (message: JSONRPCMessage) => void;
+  onclose: Transport['onclose'];
+  onerror: Transport['onerror'];
+  onmessage: Transport['onmessage'];
+
+  /**
+   * The session ID the server assigned to the wrapped transport, if any.
+   */
+  get sessionId(): string | undefined {
+    return this.transport.sessionId;
+  }
+
+  /**
+   * Called by the SDK client once `initialize` has negotiated a version. HTTP
+   * transports need it to send the `MCP-Protocol-Version` header on every later
+   * request. Transports without the method (e.g. stdio) ignore it.
+   */
+  setProtocolVersion(version: string): void {
+    this.transport.setProtocolVersion?.(version);
+  }
 
   async start(): Promise<void> {
     await this.transport.start();
@@ -51,15 +88,18 @@ export class McpComplianceTransport extends EventEmitter implements Transport {
     await this.transport.close();
   }
 
-  async send(message: JSONRPCMessage): Promise<void> {
-    await this.transport.send(message);
+  async send(
+    message: JSONRPCMessage,
+    options?: TransportSendOptions,
+  ): Promise<void> {
+    await this.transport.send(message, options);
   }
 
-  private handleMessage(message: JSONRPCMessage) {
+  private handleMessage(message: JSONRPCMessage, extra?: MessageExtraInfo) {
     if (this.isJsonResponse(message)) {
       this.fixStructuredContent(message);
     }
-    this.onmessage?.(message);
+    this.onmessage?.(message, extra);
   }
 
   private isJsonResponse(message: JSONRPCMessage): message is JSONRPCResponse {
